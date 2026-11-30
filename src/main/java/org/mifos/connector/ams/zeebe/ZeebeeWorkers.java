@@ -533,8 +533,12 @@ public class ZeebeeWorkers {
                 request.getAmount().getAmountDecimal(), request.getAmount().getCurrency(), (String) variables.get(TRANSACTION_ID));
         Map<String, Object> out = new HashMap<>();
         out.put(ONUS_TRANSFER_FAILED, result.failed());
-        out.put(OFF_US_ALLOWED, Boolean.TRUE.equals(result.offUsAllowed()));
-        if (result.failed()) {
+        boolean offUs = Boolean.TRUE.equals(result.offUsAllowed());
+        out.put(OFF_US_ALLOWED, offUs);
+        if (result.failed() && offUs) {
+            // not a customer here: the payer flow goes through the switch, so no error is recorded on the transfer
+            logger.info("Payee is not a customer of {}; the payment goes off-us", variables.get(TENANT_ID));
+        } else if (result.failed()) {
             out.put(ERROR_CODE, result.errorCode());
             out.put(ERROR_INFORMATION, result.errorInformation());
         } else {
