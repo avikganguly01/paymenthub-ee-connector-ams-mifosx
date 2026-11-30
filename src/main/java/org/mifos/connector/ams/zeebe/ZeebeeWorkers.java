@@ -88,6 +88,7 @@ public class ZeebeeWorkers {
     public static final String WORKER_ONUS_TRANSFER = "onus-transfer-";
     public static final String ONUS_TRANSFER_FAILED = "onUsTransferFailed";
     public static final String ONUS_TRANSFER_ID = "onUsTransferId";
+    public static final String OFF_US_ALLOWED = "offUsAllowed";
 
     private Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -532,11 +533,16 @@ public class ZeebeeWorkers {
                 request.getAmount().getAmountDecimal(), request.getAmount().getCurrency(), (String) variables.get(TRANSACTION_ID));
         Map<String, Object> out = new HashMap<>();
         out.put(ONUS_TRANSFER_FAILED, result.failed());
+        out.put(OFF_US_ALLOWED, Boolean.TRUE.equals(result.offUsAllowed()));
         if (result.failed()) {
             out.put(ERROR_CODE, result.errorCode());
             out.put(ERROR_INFORMATION, result.errorInformation());
-        } else if (result.transferId() != null) {
-            out.put(ONUS_TRANSFER_ID, result.transferId());
+        } else {
+            // paid at the payer's own bank: the payee's FSP is the payer's (channel defaults it otherwise)
+            out.put("destinationFspId", variables.get(TENANT_ID));
+            if (result.transferId() != null) {
+                out.put(ONUS_TRANSFER_ID, result.transferId());
+            }
         }
         return out;
     }

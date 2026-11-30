@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Map;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
+import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
 import org.slf4j.Logger;
@@ -32,6 +33,11 @@ import org.springframework.web.client.RestTemplate;
  * repeat of the same payment is answered from Fineract's cache instead of posting again.
  *
  * <p>
+ * A payee who isn't a customer of the payer's bank is the off-us case: the result says so with
+ * {@link Result#offUsAllowed()}, which is false for a closed-loop bank ({@code ams.local.tenants[].closed-loop}): it
+ * pays only its own customers, so the payment is refused rather than sent through the switch.
+ *
+ * <p>
  * A payee or payer that can't be paid (not found, inactive, wrong currency, not enough balance) is a business failure:
  * it's returned, not thrown, and nothing is posted. Anything else (Fineract unreachable, a 5xx) is thrown, so the Zeebe
  * job is retried.
@@ -49,33 +55,45 @@ public class OnUsTransferService {
     private final TenantService tenantService;
     private final AmsLocalProperties amsLocalProperties;
     private final ObjectMapper objectMapper;
+    private final TenantProperties tenantProperties;
     /** The transfer date's clock: the pod's zone, as the other workers' dates use. */
     private final Clock clock;
 
     @org.springframework.beans.factory.annotation.Autowired
     public OnUsTransferService(RestTemplate restTemplate, TenantService tenantService, AmsLocalProperties amsLocalProperties,
-            ObjectMapper objectMapper) {
-        this(restTemplate, tenantService, amsLocalProperties, objectMapper, Clock.system(ZoneId.systemDefault()));
+            ObjectMapper objectMapper, TenantProperties tenantProperties) {
+        this(restTemplate, tenantService, amsLocalProperties, objectMapper, tenantProperties, Clock.system(ZoneId.systemDefault()));
     }
 
     OnUsTransferService(RestTemplate restTemplate, TenantService tenantService, AmsLocalProperties amsLocalProperties,
-            ObjectMapper objectMapper, Clock clock) {
+            ObjectMapper objectMapper, TenantProperties tenantProperties, Clock clock) {
         this.restTemplate = restTemplate;
         this.tenantService = tenantService;
         this.amsLocalProperties = amsLocalProperties;
         this.objectMapper = objectMapper;
+        this.tenantProperties = tenantProperties;
         this.clock = clock;
     }
 
-    /** The outcome: the Fineract transfer's ID, or why the payment can't be made. */
-    public record Result(boolean failed, Long transferId, String errorCode, String errorInformation) {
+    /**
+     * The outcome: the Fineract transfer's ID, or why the payment can't be made. {@code offUsAllowed} is set only when
+     * the payee isn't a customer of the payer's bank: whether the payer flow may send the payment through the switch.
+     */
+    public record Result(boolean failed, Long transferId, String errorCode, String errorInformation, Boolean offUsAllowed) {
 
         static Result paid(Long transferId) {
-            return new Result(false, transferId, null, null);
+            return new Result(false, transferId, null, null, null);
         }
 
         static Result refused(PaymentHubError error, String information) {
-            return new Result(true, null, error.getErrorCode(), information);
+            return new Result(true, null, error.getErrorCode(), information, null);
+        }
+
+        static Result notACustomer(String tenant, boolean closedLoop) {
+            return new Result(true, null, PaymentHubError.PayeeNotFound.getErrorCode(),
+                    closedLoop ? tenant + " pays only its own customers, and the payee is not one"
+                            : "The payee is not a customer of " + tenant,
+                    !closedLoop);
         }
     }
 
@@ -94,7 +112,7 @@ public class OnUsTransferService {
         }
         SavingsAccount to = account(tenant, payee);
         if (to == null) {
-            return Result.refused(PaymentHubError.PayeeNotFound, "The payee is not a customer of " + tenant);
+            return Result.notACustomer(tenant, tenantProperties.getTenant(tenant).isClosedLoop());
         }
         if (from.savingsId() == to.savingsId()) {
             return Result.refused(PaymentHubError.SamePartiesError, "The payer and the payee are the same account");

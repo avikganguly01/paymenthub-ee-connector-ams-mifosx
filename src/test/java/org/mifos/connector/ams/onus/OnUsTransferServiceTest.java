@@ -20,12 +20,15 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mifos.connector.ams.onus.OnUsTransferService.Party;
 import org.mifos.connector.ams.onus.OnUsTransferService.Result;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
+import org.mifos.connector.ams.properties.Tenant;
+import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
 import org.springframework.http.HttpMethod;
@@ -55,7 +58,14 @@ class OnUsTransferServiceTest {
                 .thenAnswer(a -> Map.of("Fineract-Platform-TenantId", a.getArgument(0), "Authorization", "Basic x"));
         AmsLocalProperties properties = new AmsLocalProperties("1.2", true, "k", "p", false, null, null,
                 new AmsLocalProperties.Account("/savingsaccounts", null, null, "http://fineract", "/fineract-provider/api/v1"), null, null);
-        service = new OnUsTransferService(restTemplate, tenants, properties, new ObjectMapper(),
+        Tenant redbank = new Tenant();
+        redbank.setName("redbank");
+        redbank.setClosedLoop(true);
+        Tenant greenbank = new Tenant();
+        greenbank.setName("greenbank");
+        TenantProperties tenantProperties = new TenantProperties();
+        tenantProperties.setTenants(List.of(redbank, greenbank));
+        service = new OnUsTransferService(restTemplate, tenants, properties, new ObjectMapper(), tenantProperties,
                 Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC));
     }
 
@@ -98,8 +108,27 @@ class OnUsTransferServiceTest {
 
         assertTrue(result.failed());
         assertEquals(PaymentHubError.PayeeNotFound.getErrorCode(), result.errorCode());
-        assertEquals("The payee is not a customer of redbank", result.errorInformation());
+        assertEquals("redbank pays only its own customers, and the payee is not one", result.errorInformation());
+        assertEquals(false, result.offUsAllowed()); // redbank is closed-loop: no switch
         fineract.verify(); // no POST was expected, so none was made
+    }
+
+    @Test
+    void aPayeeAtAnotherBankIsOffUs_forABankThatUsesTheSwitch() {
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0413356886"))
+                .andRespond(withSuccess("{\"accountId\":\"ext-g1\"}", MediaType.APPLICATION_JSON));
+        fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-g1")).andRespond(withSuccess(
+                "{\"id\":1,\"clientId\":1,\"status\":{\"active\":true},\"currency\":{\"code\":\"USD\"}}", MediaType.APPLICATION_JSON));
+        fineract.expect(requestTo(F + "/clients/1")).andRespond(withSuccess("{\"officeId\":1}", MediaType.APPLICATION_JSON));
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0495822412")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+        Result result = service.transfer("greenbank", new Party("MSISDN", "0413356886"), new Party("MSISDN", "0495822412"), BigDecimal.ONE,
+                "USD", "tx-8");
+
+        assertTrue(result.failed());
+        assertEquals("The payee is not a customer of greenbank", result.errorInformation());
+        assertEquals(true, result.offUsAllowed());
+        fineract.verify();
     }
 
     @Test
