@@ -15,6 +15,8 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_NUMBER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.BOOK_TRANSACTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CALLBACK_SUCCESS;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CHANNEL_REQUEST;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.ERROR_CODE;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.ERROR_INFORMATION;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.FINERACT_RESPONSE_BODY;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.INTEROP_REGISTRATION_FAILED;
@@ -47,6 +49,7 @@ import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.support.DefaultExchange;
 import org.json.JSONObject;
+import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
@@ -82,6 +85,9 @@ public class ZeebeeWorkers {
     public static final String WORKER_PAYEE_LOAN_TRANSFER = "payee-loan-transfer-";
     public static final String WORKER_ACCOUNT_IDENTIFIER = "account-identifier-";
     public static final String WORKER_SEND_CALLBACK = "send-callback";
+    public static final String WORKER_ONUS_TRANSFER = "onus-transfer-";
+    public static final String ONUS_TRANSFER_FAILED = "onUsTransferFailed";
+    public static final String ONUS_TRANSFER_ID = "onUsTransferId";
 
     private Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -108,6 +114,9 @@ public class ZeebeeWorkers {
 
     @Autowired
     private ZeebeProperties zeebeProperties;
+
+    @Autowired
+    private OnUsTransferService onUsTransferService;
 
     @Value("#{'${dfspids}'.split(',')}")
     private List<String> dfspids;
@@ -413,6 +422,12 @@ public class ZeebeeWorkers {
                     failJobIfRouteFailed(client, job, ex);
                 }).name(WORKER_PAYEE_DEPOSIT_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
 
+                logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
+                zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler((client, job) -> {
+                    logWorkerDetails(job);
+                    client.newCompleteCommand(job.getKey()).variables(onUsTransfer(job.getVariablesAsMap())).send();
+                }).name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
+
                 logger.info("## generating {}" + "{} worker", WORKER_PAYEE_LOAN_TRANSFER, dfspid);
                 zeebeClient.newWorker().jobType(WORKER_PAYEE_LOAN_TRANSFER + dfspid).handler((client, job) -> {
                     logWorkerDetails(job);
@@ -500,6 +515,32 @@ public class ZeebeeWorkers {
      * exchange. Fail the job with that message so Zeebe retries it (and raises a readable incident when retries run
      * out) instead of waiting for the job timeout.
      */
+    /**
+     * The on-us transfer (PHEE-488): pays the channel request's payee from its payer, both in the payer's
+     * tenant, in one Fineract account transfer. Returns the job's variables. A business refusal comes back as
+     * {@code onUsTransferFailed=true} with {@code errorCode}/{@code errorInformation}; anything else is thrown, so the
+     * handler fails the job and Zeebe retries it, which the transfer's idempotency key makes safe.
+     */
+    Map<String, Object> onUsTransfer(Map<String, Object> variables) throws Exception {
+        TransactionChannelRequestDTO request = objectMapper.readValue((String) variables.get(CHANNEL_REQUEST),
+                TransactionChannelRequestDTO.class);
+        PartyIdInfo payer = request.getPayer().getPartyIdInfo();
+        PartyIdInfo payee = request.getPayee().getPartyIdInfo();
+        OnUsTransferService.Result result = onUsTransferService.transfer((String) variables.get(TENANT_ID),
+                new OnUsTransferService.Party(payer.getPartyIdType().name(), payer.getPartyIdentifier()),
+                new OnUsTransferService.Party(payee.getPartyIdType().name(), payee.getPartyIdentifier()),
+                request.getAmount().getAmountDecimal(), request.getAmount().getCurrency(), (String) variables.get(TRANSACTION_ID));
+        Map<String, Object> out = new HashMap<>();
+        out.put(ONUS_TRANSFER_FAILED, result.failed());
+        if (result.failed()) {
+            out.put(ERROR_CODE, result.errorCode());
+            out.put(ERROR_INFORMATION, result.errorInformation());
+        } else if (result.transferId() != null) {
+            out.put(ONUS_TRANSFER_ID, result.transferId());
+        }
+        return out;
+    }
+
     private void failJobIfRouteFailed(JobClient client, ActivatedJob job, Exchange ex) {
         Exception exception = ex.getException();
         if (exception != null) {
