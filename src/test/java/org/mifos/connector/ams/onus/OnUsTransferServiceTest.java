@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mifos.connector.ams.onus.OnUsTransferService.OnUsTransferException;
 import org.mifos.connector.ams.onus.OnUsTransferService.Party;
 import org.mifos.connector.ams.onus.OnUsTransferService.Result;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
@@ -31,12 +32,12 @@ import org.mifos.connector.ams.properties.Tenant;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestTemplate;
 
 /** The on-us transfer against a mocked Fineract (PHEE-488). */
@@ -66,7 +67,7 @@ class OnUsTransferServiceTest {
         TenantProperties tenantProperties = new TenantProperties();
         tenantProperties.setTenants(List.of(redbank, greenbank));
         service = new OnUsTransferService(restTemplate, tenants, properties, new ObjectMapper(), tenantProperties,
-                Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC));
+                Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC), 0);
     }
 
     /** Expects the three lookups for one party: interop party, savings account by external ID, client. */
@@ -181,11 +182,110 @@ class OnUsTransferServiceTest {
     }
 
     @Test
-    void aFineractServerErrorIsThrown_soTheJobIsRetried() {
+    void aFineractServerErrorIsThrown_soTheJobIsRetried_withoutTheCustomersNumberInTheMessage() {
         party("0423810475", "ext-1", 1, 1, 1, true);
         party("0423810477", "ext-3", 3, 3, 2, true);
         fineract.expect(ExpectedCount.once(), requestTo(F + "/accounttransfers")).andRespond(withServerError());
 
-        assertThrows(HttpServerErrorException.class, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-7"));
+        OnUsTransferException e = assertThrows(OnUsTransferException.class,
+                () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-7"));
+        assertFalse(e.getMessage().contains("0423810475"));
+    }
+
+    private static String fineractError(String code) {
+        return "{\"errors\":[{\"userMessageGlobalisationCode\":\"" + code + "\",\"defaultUserMessage\":\"" + code + "\"}]}";
+    }
+
+    @Test
+    void aConflictPostedNothing_soTheNextKeyIsTried_andACachedConflictIsWalkedPast() {
+        party("0423810475", "ext-1", 1, 1, 1, true);
+        party("0423810477", "ext-3", 3, 3, 2, true);
+        HttpHeaders cached = new HttpHeaders();
+        cached.add("x-served-from-cache", "true");
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9"))
+                .andRespond(withStatus(HttpStatus.CONFLICT).headers(cached).contentType(MediaType.APPLICATION_JSON)
+                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9#2"))
+                .andRespond(withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
+                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9#3"))
+                .andRespond(withSuccess("{\"resourceId\":7}", MediaType.APPLICATION_JSON));
+
+        Result result = service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-9");
+
+        assertEquals(7L, result.transferId());
+        fineract.verify();
+    }
+
+    @Test
+    void aSuccessUnderALaterKeyStopsTheWalk_soARetryNeverPostsTwice() {
+        party("0423810475", "ext-1", 1, 1, 1, true);
+        party("0423810477", "ext-3", 3, 3, 2, true);
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-10"))
+                .andRespond(withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
+                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-10#2"))
+                .andRespond(withSuccess("{\"resourceId\":8}", MediaType.APPLICATION_JSON));
+
+        assertEquals(8L, service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-10").transferId());
+        fineract.verify();
+    }
+
+    @Test
+    void credentialsAndPermissionsAreFaults_notRefusals() {
+        for (HttpStatus status : new HttpStatus[] { HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN }) {
+            setUp();
+            party("0423810475", "ext-1", 1, 1, 1, true);
+            party("0423810477", "ext-3", 3, 3, 2, true);
+            fineract.expect(requestTo(F + "/accounttransfers"))
+                    .andRespond(withStatus(status).contentType(MediaType.APPLICATION_JSON).body(fineractError("error.msg.not.authorized")));
+            assertThrows(OnUsTransferException.class, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-11"),
+                    status.toString());
+        }
+    }
+
+    @Test
+    void anIdentifierPointingAtAMissingAccountIsNotACustomer() {
+        party("0423810475", "ext-1", 1, 1, 1, true);
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0423810477"))
+                .andRespond(withSuccess("{\"accountId\":\"ext-gone\"}", MediaType.APPLICATION_JSON));
+        fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-gone")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+        Result result = service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-12");
+
+        assertEquals(PaymentHubError.PayeeNotFound.getErrorCode(), result.errorCode());
+    }
+
+    @Test
+    void anIdentifierIsAPathVariable_soItCantReachAnotherResource() {
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/..%2Fclients")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+        Result result = service.transfer("redbank", new Party("MSISDN", "../clients"), PAYEE, BigDecimal.ONE, "USD", "tx-13");
+
+        assertEquals(PaymentHubError.PayerNotFound.getErrorCode(), result.errorCode());
+        fineract.verify();
+    }
+
+    @Test
+    void anAmountThatIsntPositiveOrHasTooManyDecimalsIsRefused_beforePosting() {
+        for (BigDecimal amount : new BigDecimal[] { new BigDecimal("10.005"), BigDecimal.ZERO }) {
+            setUp();
+            party("0423810475", "ext-1", 1, 1, 1, true);
+            party("0423810477", "ext-3", 3, 3, 2, true);
+            assertEquals(PaymentHubError.ExtValidationError.getErrorCode(),
+                    service.transfer("redbank", PAYER, PAYEE, amount, "USD", "tx-14").errorCode(), amount.toString());
+            fineract.verify();
+        }
+    }
+
+    @Test
+    void theTransferIsDatedInTheTenantsZone() {
+        Tenant adelaide = new Tenant();
+        adelaide.setTimezone("Australia/Adelaide");
+        // 23:30 UTC on the 29th is already the 30th in Adelaide (UTC+10:30)
+        OnUsTransferService late = new OnUsTransferService(new RestTemplate(), mock(TenantService.class), null, new ObjectMapper(),
+                new TenantProperties(), Clock.fixed(Instant.parse("2026-11-29T23:30:00Z"), ZoneOffset.UTC), 0);
+        assertEquals("30 November 2026", late.transferDate(adelaide));
+        assertEquals("29 November 2026", late.transferDate(new Tenant()));
     }
 }
