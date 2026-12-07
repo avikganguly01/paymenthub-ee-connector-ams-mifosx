@@ -9,18 +9,24 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSACTION_ID;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.mifos.connector.common.channel.dto.TransactionChannelRequestDTO;
+import org.mifos.connector.common.mojaloop.dto.Extension;
 import org.mifos.connector.common.mojaloop.dto.PartyIdInfo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The {@code onus-transfer-<dfspid>} job (PHEE-486): reads the payment from the job's variables, makes the
- * on-us transfer, and returns the variables the payer flow branches on.
+ * The {@code onus-transfer-<dfspid>} job (PHEE-486): reads the payment from the job's variables, makes the on-us
+ * transfer, and returns the variables the payer flow branches on.
  * <ul>
  * <li>{@code onUsTransferFailed}: false when paid on-us;</li>
- * <li>{@code offUsAllowed}: true when the payee isn't a customer and the bank uses the switch;</li>
+ * <li>{@code offUsAllowed}: true when the payee isn't a customer, the bank uses the switch, and the payment isn't one
+ * that is paid only on-us. A CLOSEDLOOP bulk row (bulk-processor puts its mode in the request's {@code paymentMode}
+ * extension) is paid only on-us, so greenbank's own payments keep their off-us path while its CLOSEDLOOP rows
+ * don't;</li>
  * <li>{@code errorCode} / {@code errorInformation}: only for a refusal; none when the payment goes off-us, as the
  * switch may still complete it;</li>
  * <li>{@code destinationFspId}: the payer's bank, when paid on-us. In Payment Hub a DFSP's ID is its tenant name (the
@@ -34,6 +40,10 @@ public class OnUsTransferJob {
     public static final String ONUS_TRANSFER_ID = "onUsTransferId";
     public static final String OFF_US_ALLOWED = "offUsAllowed";
     public static final String DESTINATION_FSP_ID = "destinationFspId";
+    /** The channel request's extension that names a bulk row's payment mode (set by bulk-processor, PHEE-486). */
+    public static final String PAYMENT_MODE_EXTENSION = "paymentMode";
+    /** Payment modes paid only on-us: never through the switch, whatever the bank's own setting. */
+    static final Set<String> ON_US_ONLY_MODES = Set.of("CLOSEDLOOP");
 
     private static final Logger logger = LoggerFactory.getLogger(OnUsTransferJob.class);
 
@@ -75,6 +85,10 @@ public class OnUsTransferJob {
         }
 
         OnUsTransferService.Result result = service.transfer(tenant, payer, payee, amount, currency, transactionId);
+        String onUsOnlyMode = onUsOnlyMode(request);
+        if (onUsOnlyMode != null && result.failed() && Boolean.TRUE.equals(result.offUsAllowed())) {
+            result = OnUsTransferService.Result.notACustomerOnUsOnly(tenant, onUsOnlyMode);
+        }
         Map<String, Object> out = new HashMap<>();
         out.put(ONUS_TRANSFER_FAILED, result.failed());
         boolean offUs = Boolean.TRUE.equals(result.offUsAllowed());
@@ -91,6 +105,22 @@ public class OnUsTransferJob {
             }
         }
         return out;
+    }
+
+    /** The request's payment mode when it is one paid only on-us, else null. */
+    static String onUsOnlyMode(TransactionChannelRequestDTO request) {
+        if (request.getExtensionList() == null || request.getExtensionList().getExtension() == null) {
+            return null;
+        }
+        for (Extension extension : request.getExtensionList().getExtension()) {
+            if (extension != null && PAYMENT_MODE_EXTENSION.equals(extension.getKey()) && extension.getValue() != null) {
+                String mode = extension.getValue().trim().toUpperCase(Locale.ROOT);
+                if (ON_US_ONLY_MODES.contains(mode)) {
+                    return mode;
+                }
+            }
+        }
+        return null;
     }
 
     private static String required(Map<String, Object> variables, String name) {

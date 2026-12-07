@@ -29,8 +29,8 @@ import org.springframework.web.client.RestTemplate;
 
 /**
  * Pays a payee at the payer's own bank: one Fineract account transfer from the payer's savings account to the payee's,
- * in the payer's tenant (PHEE-486). Fineract books both legs in one transaction, and the payee may be
- * at another branch (office) of the bank.
+ * in the payer's tenant (PHEE-486). Fineract books both legs in one transaction, and the payee may be at another branch
+ * (office) of the bank.
  *
  * <p>
  * <b>Retries.</b> The transfer carries Fineract's {@code Idempotency-Key}. Fineract answers a repeated key from its
@@ -110,6 +110,15 @@ public class OnUsTransferService {
                     closedLoop ? tenant + " pays only its own customers, and the payee is not one"
                             : "The payee is not a customer of " + tenant,
                     !closedLoop);
+        }
+
+        /**
+         * The payee isn't a customer, and the payment is one that is paid only on-us (a CLOSEDLOOP bulk row, PHEE-486),
+         * whatever the bank's own setting: it is refused, never sent through the switch.
+         */
+        static Result notACustomerOnUsOnly(String tenant, String paymentMode) {
+            return new Result(true, null, PaymentHubError.PayeeNotFound.getErrorCode(),
+                    "A " + paymentMode + " payment is paid only on-us, and the payee is not a customer of " + tenant, false);
         }
     }
 

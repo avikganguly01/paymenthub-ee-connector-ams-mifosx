@@ -62,6 +62,39 @@ class OnUsTransferJobTest {
         assertFalse(out.containsKey("destinationFspId"));
     }
 
+    private static Map<String, Object> variablesWithMode(String mode) {
+        Map<String, Object> v = variables();
+        v.put("channelRequest", REQUEST.substring(0, REQUEST.length() - 1)
+                + ",\"extensionList\":{\"extension\":[{\"key\":\"paymentMode\",\"value\":\"" + mode + "\"}]}}");
+        return v;
+    }
+
+    @Test
+    void aClosedLoopRow_isNeverSentOffUs_evenWhereTheBankUsesTheSwitch() throws Exception {
+        answer(Result.notACustomer("redbank", false));
+        Map<String, Object> out = job.handle(variablesWithMode("closedloop"));
+        assertEquals(true, out.get("onUsTransferFailed"));
+        assertEquals(false, out.get("offUsAllowed"));
+        assertEquals(Result.notACustomer("redbank", false).errorCode(), out.get("errorCode"));
+        assertEquals("A CLOSEDLOOP payment is paid only on-us, and the payee is not a customer of redbank", out.get("errorInformation"));
+    }
+
+    @Test
+    void aClosedLoopRow_toACustomer_isPaidOnUs() throws Exception {
+        answer(Result.paid(7L));
+        Map<String, Object> out = job.handle(variablesWithMode("CLOSEDLOOP"));
+        assertEquals(false, out.get("onUsTransferFailed"));
+        assertEquals(7L, out.get("onUsTransferId"));
+    }
+
+    @Test
+    void anotherMode_keepsTheBanksOffUsPath() throws Exception {
+        answer(Result.notACustomer("redbank", false));
+        Map<String, Object> out = job.handle(variablesWithMode("MOJALOOP"));
+        assertEquals(true, out.get("offUsAllowed"));
+        assertFalse(out.containsKey("errorCode"));
+    }
+
     @Test
     void aRefusalCarriesItsReason_andNoOffUs() throws Exception {
         answer(Result.notACustomer("redbank", true));

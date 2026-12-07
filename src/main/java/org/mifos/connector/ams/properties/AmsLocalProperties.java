@@ -41,8 +41,8 @@ public record AmsLocalProperties(@NotNull String version, @NotNull Boolean enabl
     }
 
     /**
-     * {@code host} and {@code baseUrl} are read only by the on-us transfer (PHEE-486), which calls Fineract's
-     * REST API directly. Optional, as the other Fineract-CN-only fields are.
+     * {@code host} and {@code baseUrl} are read only by the on-us transfer (PHEE-486), which calls Fineract's REST API
+     * directly. Optional, as the other Fineract-CN-only fields are.
      */
     public record Account(@NotNull String savingsaccountsPath, String instancesPath, String definitonsPath, String host, String baseUrl) {
     }
