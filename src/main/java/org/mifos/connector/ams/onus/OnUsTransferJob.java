@@ -16,7 +16,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * The {@code onus-transfer-<dfspid>} job (PHEE-488): reads the payment from the job's variables, makes the
+ * The {@code onus-transfer-<dfspid>} job (PHEE-486): reads the payment from the job's variables, makes the
  * on-us transfer, and returns the variables the payer flow branches on.
  * <ul>
  * <li>{@code onUsTransferFailed}: false when paid on-us;</li>

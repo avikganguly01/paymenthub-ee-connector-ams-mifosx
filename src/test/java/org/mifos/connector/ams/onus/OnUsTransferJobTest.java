@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.mifos.connector.ams.onus.OnUsTransferService.Party;
 import org.mifos.connector.ams.onus.OnUsTransferService.Result;
 
-/** The variables the payer flow branches on (PHEE-488). */
+/** The variables the payer flow branches on (PHEE-486). */
 class OnUsTransferJobTest {
 
     private static final String REQUEST = "{\"payer\":{\"partyIdInfo\":{\"partyIdType\":\"MSISDN\",\"partyIdentifier\":\"0423810475\"}},"

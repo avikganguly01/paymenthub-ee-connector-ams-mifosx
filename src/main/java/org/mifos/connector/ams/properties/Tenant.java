@@ -9,7 +9,7 @@ public class Tenant {
     private String fspId;
     /**
      * A closed-loop bank pays only its own customers: a payee who isn't one is refused, not sent through the switch
-     * (PHEE-488; Gazelle's redbank).
+     * (PHEE-486; Gazelle's redbank).
      */
     private boolean closedLoop;
     /** The tenant's time zone in Fineract (e.g. Australia/Adelaide): the on-us transfer is dated in it. */

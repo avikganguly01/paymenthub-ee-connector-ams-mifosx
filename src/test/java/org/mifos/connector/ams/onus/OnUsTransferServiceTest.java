@@ -40,7 +40,7 @@ import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestTemplate;
 
-/** The on-us transfer against a mocked Fineract (PHEE-488). */
+/** The on-us transfer against a mocked Fineract (PHEE-486). */
 class OnUsTransferServiceTest {
 
     private static final String F = "http://fineract/fineract-provider/api/v1";

@@ -29,7 +29,7 @@ import org.springframework.web.client.RestTemplate;
 
 /**
  * Pays a payee at the payer's own bank: one Fineract account transfer from the payer's savings account to the payee's,
- * in the payer's tenant (PHEE-488). Fineract books both legs in one transaction, and the payee may be
+ * in the payer's tenant (PHEE-486). Fineract books both legs in one transaction, and the payee may be
  * at another branch (office) of the bank.
  *
  * <p>

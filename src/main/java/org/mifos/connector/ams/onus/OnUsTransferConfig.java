@@ -15,7 +15,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestTemplate;
 
 /**
- * The on-us transfer (PHEE-488), for Fineract 1.2 only: Fineract CN has none of the endpoints it calls.
+ * The on-us transfer (PHEE-486), for Fineract 1.2 only: Fineract CN has none of the endpoints it calls.
  *
  * <p>
  * It has its own {@link RestTemplate} with connect and read timeouts, so a stalled Fineract can't hold a worker thread
