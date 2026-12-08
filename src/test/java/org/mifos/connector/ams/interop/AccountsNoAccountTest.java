@@ -40,4 +40,16 @@ class AccountsNoAccountTest {
 
         assertThat(AccountsRouteBuilder.noAccount(lookedUp(200, "abc-123"))).isFalse();
     }
+
+    @Test
+    void anUnknownTenantIsAnswered400_notAsAnUnknownAccount() {
+        Exchange e = lookedUp(404, null);
+        e.setProperty("errorCode", org.mifos.connector.common.exception.PaymentHubError.PayeeFspNotConfigured.getErrorCode());
+        e.getIn().setHeader("Platform-TenantId", "nosuchbank");
+
+        AccountsRouteBuilder.answerNoAccount(e);
+
+        assertThat(e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE)).isEqualTo(400);
+        assertThat(e.getIn().getBody(String.class)).contains("Unknown tenant nosuchbank");
+    }
 }

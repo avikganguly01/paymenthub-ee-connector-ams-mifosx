@@ -1,6 +1,7 @@
 package org.mifos.connector.ams.interop;
 
 import static org.mifos.connector.ams.camel.config.CamelProperties.CLIENT_ID;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.ERROR_CODE;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID_TYPE;
@@ -16,6 +17,7 @@ import org.mifos.connector.common.ams.dto.ClientData;
 import org.mifos.connector.common.ams.dto.Customer;
 import org.mifos.connector.common.ams.dto.InteropAccountDTO;
 import org.mifos.connector.common.ams.dto.ProductInstance;
+import org.mifos.connector.common.exception.PaymentHubError;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
@@ -178,16 +180,22 @@ public class AccountsRouteBuilder extends RouteBuilder {
     }
 
     /**
-     * Answers a request whose identifier names no account: the lookup's own error status, else 404. It went on to read
-     * the account with no ID and answered 500 with a NullPointerException, so a caller couldn't tell an unknown account
-     * from a failure (PHEE-486).
+     * Answers a request whose identifier names no account: the lookup's own error status, else 404; an unknown tenant
+     * 400, so only an unknown account is 404. It went on to read the account with no ID and answered 500 with a
+     * NullPointerException, so a caller couldn't tell an unknown account from a failure (PHEE-486).
      */
     static void answerNoAccount(Exchange e) {
-        Integer lookup = e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
-        int status = lookup != null && lookup >= 400 ? lookup : 404;
         JSONObject response = new JSONObject();
+        int status;
+        if (PaymentHubError.PayeeFspNotConfigured.getErrorCode().equals(e.getProperty(ERROR_CODE))) {
+            status = 400;
+            response.put("errorDescription", "Unknown tenant " + e.getIn().getHeader("Platform-TenantId"));
+        } else {
+            Integer lookup = e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
+            status = lookup != null && lookup >= 400 ? lookup : 404;
+            response.put("errorDescription", "No account for " + e.getProperty(PARTY_ID_TYPE) + " " + e.getProperty(PARTY_ID));
+        }
         response.put("errorCode", status);
-        response.put("errorDescription", "No account for " + e.getProperty(PARTY_ID_TYPE) + " " + e.getProperty(PARTY_ID));
         e.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, status);
         e.getIn().setHeader(Exchange.CONTENT_TYPE, "application/json");
         e.getIn().setBody(response.toString());
