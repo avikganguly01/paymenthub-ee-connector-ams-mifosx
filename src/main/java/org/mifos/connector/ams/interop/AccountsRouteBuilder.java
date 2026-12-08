@@ -1,10 +1,12 @@
 package org.mifos.connector.ams.interop;
 
 import static org.mifos.connector.ams.camel.config.CamelProperties.CLIENT_ID;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID_TYPE;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TENANT_ID;
 
+import org.apache.camel.Exchange;
 import org.apache.camel.LoggingLevel;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.model.dataformat.JsonLibrary;
@@ -39,8 +41,9 @@ public class AccountsRouteBuilder extends RouteBuilder {
                 .log(LoggingLevel.INFO,
                         "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE
                                 + "} with value: ${exchangeProperty." + PARTY_ID + "}")
-                .to("direct:get-external-account").process(amsService::getSavingsAccount).unmarshal()
-                .json(JsonLibrary.Jackson, InteropAccountDTO.class).process(e -> {
+                .to("direct:get-external-account").filter(AccountsRouteBuilder::noAccount).process(AccountsRouteBuilder::answerNoAccount)
+                .stop().end().process(amsService::getSavingsAccount).unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
+                .process(e -> {
                     InteropAccountDTO account = e.getIn().getBody(InteropAccountDTO.class);
                     JSONObject response = new JSONObject();
                     response.put("accountStatus", account.getStatus().getCode());
@@ -61,7 +64,7 @@ public class AccountsRouteBuilder extends RouteBuilder {
                     e.setProperty(TENANT_ID, tenantId);
                 })
                 .log(LoggingLevel.INFO, "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE + "} with value: ${exchangeProperty." + PARTY_ID + "}")
-                .to("direct:get-external-account")
+                .to("direct:get-external-account").filter(AccountsRouteBuilder::noAccount).process(AccountsRouteBuilder::answerNoAccount).stop().end()
                 .process(amsService::getSavingsAccount)
                 .choice()
                     .when(e -> "1.2".equals(amsLocalProperties.version()))
@@ -120,7 +123,7 @@ public class AccountsRouteBuilder extends RouteBuilder {
                     e.setProperty(TENANT_ID, tenantId);
                 })
                 .log(LoggingLevel.INFO, "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE + "} with value: ${exchangeProperty." + PARTY_ID + "}")
-                .to("direct:get-external-account")
+                .to("direct:get-external-account").filter(AccountsRouteBuilder::noAccount).process(AccountsRouteBuilder::answerNoAccount).stop().end()
                 .process(amsService::getSavingsAccount)
                 .unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
                 .process(e -> {
@@ -146,7 +149,7 @@ public class AccountsRouteBuilder extends RouteBuilder {
                     e.setProperty(TENANT_ID, tenantId);
                 })
                 .log(LoggingLevel.INFO, "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE + "} with value: ${exchangeProperty." + PARTY_ID + "}")
-                .to("direct:get-external-account")
+                .to("direct:get-external-account").filter(AccountsRouteBuilder::noAccount).process(AccountsRouteBuilder::answerNoAccount).stop().end()
                 .process(amsService::getSavingsAccountsTransactions)
                 .process(e -> {
                     e.getIn().setBody(e.getIn().getBody());
@@ -167,5 +170,26 @@ public class AccountsRouteBuilder extends RouteBuilder {
                     String tenantId = e.getIn().getHeader("Platform-TenantId", String.class);
                 })
                 .setBody(constant(null));
+    }
+
+    /** Whether the identifier lookup found no account. */
+    static boolean noAccount(Exchange e) {
+        return e.getProperty(EXTERNAL_ACCOUNT_ID) == null;
+    }
+
+    /**
+     * Answers a request whose identifier names no account: the lookup's own error status, else 404. It went on to read
+     * the account with no ID and answered 500 with a NullPointerException, so a caller couldn't tell an unknown account
+     * from a failure (PHEE-486).
+     */
+    static void answerNoAccount(Exchange e) {
+        Integer lookup = e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
+        int status = lookup != null && lookup >= 400 ? lookup : 404;
+        JSONObject response = new JSONObject();
+        response.put("errorCode", status);
+        response.put("errorDescription", "No account for " + e.getProperty(PARTY_ID_TYPE) + " " + e.getProperty(PARTY_ID));
+        e.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, status);
+        e.getIn().setHeader(Exchange.CONTENT_TYPE, "application/json");
+        e.getIn().setBody(response.toString());
     }
 }
