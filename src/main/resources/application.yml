@@ -22,6 +22,9 @@ zeebe:
 ams:
  local:
    server-cert-check: false
+   # false: most workers complete with made-up values, and lookups, transfers and loan repayments go to the
+   # built-in Fineract stub on 7070, which moves no money. A development aid only: see the README, "Running without
+   # Fineract". The fin12 profile (on by default) sets this too, so use AMS_LOCAL_ENABLED to change it.
    enabled: true
 
 # ams:

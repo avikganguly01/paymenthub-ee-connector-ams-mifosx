@@ -17,6 +17,25 @@ The connector that lets Payment Hub EE talk to the Mifos/Fineract core banking s
 
 Payment Hub EE runs payment flows as BPMN processes on Zeebe (Camunda). This connector is the bridge between that orchestration layer and the Fineract core banking backend. It runs Zeebe workers that pick up jobs from the running process (party lookup, quote, transfer, party registration) and turns them into calls to the Fineract API. The reply from Fineract is passed back into the process so the flow can continue. Without this connector, Payment Hub could route and orchestrate a payment but could not check or update accounts in the core.
 
+## Running without Fineract: `ams.local.enabled=false`
+
+`ams.local.enabled` (`AMS_LOCAL_ENABLED`) ships `true`, and every real deployment (Gazelle included) keeps it `true`. The `fin12` profile, active by default (`spring.profiles.active: bb,fin12`), sets it too, so change it with `AMS_LOCAL_ENABLED` or a profile override, not in `application.yml`.
+
+With `false`, a job goes one of three ways:
+
+| What happens with `false` | Zeebe workers |
+|---|---|
+| **Completed in the worker with made-up values**: nothing is called, and the job succeeds | `block-funds`, `book-funds`, `release-block` (no failure flagged); `payer-local-quote-*`, `payee-quote-*` (a free quote); `payee-commit-transfer-*`; `party-lookup-local-*` (a party built from the tenant's fspId); `interop-party-registration-*` (currency TZS) |
+| **Sent to the built-in stub** | the account lookup and transfer of `payee-deposit-transfer-*` (through `direct:send-transfers`), and loan repayment |
+| **Sent to Fineract regardless** | direct local quotes (`getLocalQuote`), and client and account reads |
+
+**The built-in stub** is a small Fineract imitation inside the connector (`org.mifos.connector.fineractstub`). It is a development aid, not a test of anything:
+- It listens on **7070** under `/fineract` (`server.port`, `server.servlet.contextPath`), on every interface. The connector's own API is on **5000** (`camel.server-port`). Neither the image nor the Service publishes 7070, but another pod can reach it at the pod's IP unless a NetworkPolicy blocks it.
+- Its paths are `mock-service.local.*` in the `fin12` profile: lookups at `/fineract/savingsaccount`, transfers at `/fineract/savingsaccount/transfers`, loan repayments at `/fineract/transactions/loanrepayment`.
+- A lookup always returns the same canned account, and a transfer or repayment always returns 200. No balance is checked or moved.
+
+With `false`, a payment "succeeds" without touching any account. Use it only to run the connector's flows with no Fineract.
+
 ## Tech stack
 
 - Java 21
