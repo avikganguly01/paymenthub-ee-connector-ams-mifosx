@@ -47,6 +47,8 @@ import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.support.DefaultExchange;
 import org.json.JSONObject;
+import org.mifos.connector.ams.onus.OnUsTransferJob;
+import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
@@ -82,6 +84,7 @@ public class ZeebeeWorkers {
     public static final String WORKER_PAYEE_LOAN_TRANSFER = "payee-loan-transfer-";
     public static final String WORKER_ACCOUNT_IDENTIFIER = "account-identifier-";
     public static final String WORKER_SEND_CALLBACK = "send-callback";
+    public static final String WORKER_ONUS_TRANSFER = "onus-transfer-";
 
     private Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -108,6 +111,10 @@ public class ZeebeeWorkers {
 
     @Autowired
     private ZeebeProperties zeebeProperties;
+
+    /** Absent with Fineract CN, which has no on-us transfer. */
+    @Autowired(required = false)
+    private OnUsTransferJob onUsTransferJob;
 
     @Value("#{'${dfspids}'.split(',')}")
     private List<String> dfspids;
@@ -412,6 +419,23 @@ public class ZeebeeWorkers {
                     // the route completes the job (transfersResponseProcessor) with the real transferCreateFailed
                     failJobIfRouteFailed(client, job, ex);
                 }).name(WORKER_PAYEE_DEPOSIT_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
+
+                if (onUsTransferJob != null) {
+                    logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
+                    zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler((client, job) -> {
+                        logWorkerDetails(job);
+                        try {
+                            client.newCompleteCommand(job.getKey()).variables(onUsTransferJob.handle(job.getVariablesAsMap())).send();
+                        } catch (OnUsTransferJob.MissingVariableException e) {
+                            // can never succeed: an incident at once, naming what's missing
+                            client.newFailCommand(job.getKey()).retries(0).errorMessage(e.getMessage()).send();
+                        } catch (OnUsTransferService.OnUsTransferException e) {
+                            logger.warn("On-us transfer job {} failed; Zeebe retries it: {}", job.getKey(), e.getMessage());
+                            client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).errorMessage(e.getMessage())
+                                    .send();
+                        }
+                    }).name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
+                }
 
                 logger.info("## generating {}" + "{} worker", WORKER_PAYEE_LOAN_TRANSFER, dfspid);
                 zeebeClient.newWorker().jobType(WORKER_PAYEE_LOAN_TRANSFER + dfspid).handler((client, job) -> {
