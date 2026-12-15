@@ -1,6 +1,7 @@
 package org.mifos.connector.ams.interop;
 
 import static org.mifos.connector.ams.camel.config.CamelProperties.CLIENT_ID;
+import static org.mifos.connector.ams.camel.config.CamelProperties.IS_ERROR_SET_MANUALLY;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ERROR_CODE;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID;
@@ -18,11 +19,15 @@ import org.mifos.connector.common.ams.dto.Customer;
 import org.mifos.connector.common.ams.dto.InteropAccountDTO;
 import org.mifos.connector.common.ams.dto.ProductInstance;
 import org.mifos.connector.common.exception.PaymentHubError;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
 public class AccountsRouteBuilder extends RouteBuilder {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AccountsRouteBuilder.class);
 
     @Autowired(required = false)
     private AmsService amsService;
@@ -39,6 +44,7 @@ public class AccountsRouteBuilder extends RouteBuilder {
                     e.setProperty(PARTY_ID_TYPE, IdentifierType);
                     e.setProperty(PARTY_ID, IdentifierId);
                     e.setProperty(TENANT_ID, tenantId);
+                    e.setProperty(ANSWER_AMS_UNREACHABLE, true);
                 })
                 .log(LoggingLevel.INFO,
                         "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE
@@ -174,6 +180,35 @@ public class AccountsRouteBuilder extends RouteBuilder {
                 .setBody(constant(null));
     }
 
+    /**
+     * Set by the account-status route: a lookup that can't reach Fineract is answered 503 (see
+     * {@link #recordAmsUnreachable}).
+     */
+    static final String ANSWER_AMS_UNREACHABLE = "answerAmsUnreachable";
+
+    /**
+     * A failed call to Fineract during an account-status check: the shared error handler answered it 400 with no body,
+     * so account-mapper's validator read "connection refused" as "this payee's account is not valid", and a Fineract
+     * outage reported every payee in a batch as not found. The check answers 503 instead: the account is unknown, not
+     * rejected (PHEE-505). Only for the account-status route; other callers of the lookup fail as before.
+     *
+     * @return whether the failure was recorded (the caller then clears it); false leaves it to fail the exchange
+     */
+    static boolean recordAmsUnreachable(Exchange e, Exception failure) {
+        if (!Boolean.TRUE.equals(e.getProperty(ANSWER_AMS_UNREACHABLE))) {
+            return false;
+        }
+        Throwable root = failure;
+        for (int depth = 0; root.getCause() != null && root.getCause() != root && depth < 10; depth++) {
+            root = root.getCause();
+        }
+        LOG.warn("Account-status check for {}: Fineract could not be reached ({}: {})", e.getProperty(PARTY_ID_TYPE),
+                failure.getClass().getSimpleName(), root.getClass().getSimpleName());
+        e.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, 503);
+        e.setProperty(IS_ERROR_SET_MANUALLY, true);
+        return true;
+    }
+
     /** Whether the identifier lookup found no account. */
     static boolean noAccount(Exchange e) {
         return e.getProperty(EXTERNAL_ACCOUNT_ID) == null;
@@ -193,7 +228,9 @@ public class AccountsRouteBuilder extends RouteBuilder {
         } else {
             Integer lookup = e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
             status = lookup != null && lookup >= 400 ? lookup : 404;
-            response.put("errorDescription", "No account for " + e.getProperty(PARTY_ID_TYPE) + " " + e.getProperty(PARTY_ID));
+            // a 5xx means the lookup couldn't be made, not that there is no account (PHEE-505)
+            response.put("errorDescription", status >= 500 ? "The account management system could not be reached"
+                    : "No account for " + e.getProperty(PARTY_ID_TYPE) + " " + e.getProperty(PARTY_ID));
         }
         response.put("errorCode", status);
         e.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, status);

@@ -141,6 +141,11 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
                         exchange.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, 404);
                         exchange.setProperty(IS_ERROR_SET_MANUALLY, true);
                     }
+                    // the call's failure is on the exchange (CxfrsUtil sends with a ProducerTemplate, which doesn't
+                    // throw): the account-status check answers it 503 (PHEE-505); other callers fail as before
+                    if (exchange.getException() != null && AccountsRouteBuilder.recordAmsUnreachable(exchange, exchange.getException())) {
+                        exchange.setException(null);
+                    }
                 }).log("Response body from get-external-account").choice()
 
                 // check if http status code is <= 202
