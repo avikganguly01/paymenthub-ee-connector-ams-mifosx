@@ -65,7 +65,8 @@ class BatchAuthorizationRequestTest {
     void anIncompleteRequestIs400_andNothingIsChecked() throws Exception {
         for (Exchange e : new Exchange[] { request("approve", "4711", "greenbank", BODY), request("authorize", null, "greenbank", BODY),
                 request("authorize", "4711", null, BODY), request("authorize", "4711", "greenbank", BODY.replace("250.75", "-1")),
-                request("authorize", "4711", "greenbank", "{}") }) {
+                request("authorize", "4711", "greenbank", "{}"),
+                request("authorize", "4711", "greenbank", "<AuthorizationRequest><amount>1</amount></AuthorizationRequest>") }) {
             routes().accept(e);
             assertThat(e.getIn().getHeader(Exchange.HTTP_RESPONSE_CODE)).isEqualTo(400);
             assertThat(e.getProperty(BatchAuthorizationRouteBuilder.CORRELATION_ID)).isNull();

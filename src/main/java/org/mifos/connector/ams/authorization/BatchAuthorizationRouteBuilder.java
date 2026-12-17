@@ -5,6 +5,7 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID_TYPE;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TENANT_ID;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
@@ -90,7 +91,20 @@ public class BatchAuthorizationRouteBuilder extends RouteBuilder {
                 e.getIn().getHeader("X-Callback-URL", String.class));
         String tenant = e.getIn().getHeader("Platform-TenantId", String.class);
         String body = e.getIn().getBody(String.class);
-        JsonNode request = body == null || body.isBlank() ? objectMapper.createObjectNode() : objectMapper.readTree(body);
+        JsonNode request;
+        try {
+            request = body == null || body.isBlank() ? objectMapper.createObjectNode() : objectMapper.readTree(body);
+        } catch (JsonProcessingException notJson) {
+            // a caller that sent XML or nothing usable gets a 400, not a 500 (seen with bulk-processor's default)
+            request = null;
+        }
+        if (request == null || !request.isObject()) {
+            e.getIn().removeHeaders("*");
+            e.getIn().setHeader(Exchange.HTTP_RESPONSE_CODE, 400);
+            e.getIn().setHeader(Exchange.CONTENT_TYPE, "application/json");
+            e.getIn().setBody(objectMapper.createObjectNode().put("error", "the body must be a JSON object").toString());
+            return;
+        }
         String payer = text(request, "payerIdentifier");
         String currency = text(request, "currency");
         String amount = text(request, "amount");
