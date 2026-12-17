@@ -50,8 +50,8 @@ commands:
             docker buildx inspect --bootstrap
 
 jobs:
-  # PHEE-560: every branch and pull request runs the tests, checkstyle and spotless; image publishing is unchanged
-  # and doesn't wait for it
+  # PHEE-560: every branch commit, and so every pull request, runs ./gradlew clean build: the tests, checkstyle
+  # and spotless. The branch image (and latest) waits for it; tag images don't.
   test:
     executor: java-executor
     steps:
