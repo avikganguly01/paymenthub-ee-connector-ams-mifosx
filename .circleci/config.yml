@@ -50,6 +50,18 @@ commands:
             docker buildx inspect --bootstrap
 
 jobs:
+  # PHEE-560: every branch and pull request runs the tests, checkstyle and spotless; image publishing is unchanged
+  # and doesn't wait for it
+  test:
+    executor: java-executor
+    steps:
+      - checkout
+      - run:
+          name: Build and test (PHEE-560)
+          command: ./gradlew clean build
+      - store_test_results:
+          path: build/test-results
+
   build_and_push_tag_image:
     executor: java-executor
     steps:
@@ -118,6 +130,11 @@ workflows:
   version: 2
   build-and-push-pipeline:
     jobs:
+      # PHEE-560: tests on every branch commit, which covers pull requests
+      - test:
+          filters:
+            tags:
+              ignore: /.*/
       # Build tags matching vX.Y.Z format
       - build_and_push_tag_image:
           filters:
