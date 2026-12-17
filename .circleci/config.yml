@@ -146,6 +146,9 @@ workflows:
             - DOCKER
       # Build any branch commit (except config-propagator update branches)
       - build_and_push_branch_image:
+          # PHEE-560: no branch image (nor latest, which needs it) without passing tests
+          requires:
+            - test
           filters:
             tags:
               ignore: /.*/
