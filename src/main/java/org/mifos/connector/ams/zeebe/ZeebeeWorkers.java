@@ -42,11 +42,13 @@ import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.support.DefaultExchange;
 import org.json.JSONObject;
+import org.mifos.connector.ams.interop.PayeeTransferCode;
 import org.mifos.connector.ams.onus.OnUsTransferJob;
 import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
@@ -268,6 +270,17 @@ public class ZeebeeWorkers {
                         Map<String, Object> variables = job.getVariablesAsMap();
                         zeebeVariablesToCamelProperties(variables, exchange, BOOK_TRANSACTION_ID, TRANSACTION_ID, TENANT_ID,
                                 EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE);
+                        // the same transfer code on every attempt, so Fineract refuses a second posting (PHEE-565)
+                        Optional<String> transferCode = PayeeTransferCode.of(variables, objectMapper);
+                        if (transferCode.isEmpty()) {
+                            // a random code per attempt could credit the payee twice: raise an incident instead
+                            logger.error("Job {} ({}) has neither a transferId in {} nor a transactionId", job.getKey(), job.getType(),
+                                    PayeeTransferCode.SWITCH_TRANSFER_REQUEST);
+                            client.newFailCommand(job.getKey()).retries(0).errorMessage("No transfer code: "
+                                    + PayeeTransferCode.SWITCH_TRANSFER_REQUEST + " has no transferId, or transactionId is missing").send();
+                            return;
+                        }
+                        exchange.setProperty(TRANSFER_CODE, transferCode.get());
                         exchange.setProperty(TRANSFER_ACTION, CREATE.name());
                         exchange.setProperty(ZEEBE_JOB_KEY, job.getKey());
 

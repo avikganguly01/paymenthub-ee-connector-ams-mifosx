@@ -95,6 +95,9 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
     private TransfersResponseProcessor transfersResponseProcessor;
 
     @Autowired
+    private DuplicateCreateProcessor duplicateCreateProcessor;
+
+    @Autowired
     private ClientResponseProcessor clientResponseProcessor;
 
     @Autowired
@@ -171,6 +174,7 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
                                 + " for transaction: ${exchangeProperty." + TRANSACTION_ID + "}")
                 .to("direct:get-external-account").process(prepareTransferRequest).process(pojoToString).process(amsService::sendTransfer)
                 .to("direct:error-handler") // this route will parse and set error field if exist
+                .process(duplicateCreateProcessor) // a retried CREATE that Fineract already posted is a success
                 .log("Process type: ${exchangeProperty." + PROCESS_TYPE + "}").choice()
                 .when(exchange -> exchange.getProperty(PROCESS_TYPE) != null && exchange.getProperty(PROCESS_TYPE).equals("api"))
                 .process(exchange -> {
