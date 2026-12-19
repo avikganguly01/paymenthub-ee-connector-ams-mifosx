@@ -50,6 +50,18 @@ commands:
             docker buildx inspect --bootstrap
 
 jobs:
+  # PHEE-560: every branch commit, and so every pull request, runs ./gradlew clean build: the tests, checkstyle
+  # and spotless. The branch image (and latest) waits for it; tag images don't.
+  test:
+    executor: java-executor
+    steps:
+      - checkout
+      - run:
+          name: Build and test (PHEE-560)
+          command: ./gradlew clean build
+      - store_test_results:
+          path: build/test-results
+
   build_and_push_tag_image:
     executor: java-executor
     steps:
@@ -118,6 +130,11 @@ workflows:
   version: 2
   build-and-push-pipeline:
     jobs:
+      # PHEE-560: tests on every branch commit, which covers pull requests
+      - test:
+          filters:
+            tags:
+              ignore: /.*/
       # Build tags matching vX.Y.Z format
       - build_and_push_tag_image:
           filters:
@@ -129,6 +146,9 @@ workflows:
             - DOCKER
       # Build any branch commit (except config-propagator update branches)
       - build_and_push_branch_image:
+          # PHEE-560: no branch image (nor latest, which needs it) without passing tests
+          requires:
+            - test
           filters:
             tags:
               ignore: /.*/
