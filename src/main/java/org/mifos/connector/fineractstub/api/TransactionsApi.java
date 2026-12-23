@@ -68,7 +68,7 @@ public interface TransactionsApi {
             @ApiResponse(responseCode = "409", description = "an existing item already exists") })
     @RequestMapping(value = "/transactions/loanrepayment", consumes = { "application/json" }, method = RequestMethod.POST)
     default ResponseEntity<Void> loanRepayment(
-            @Parameter(in = ParameterIn.DEFAULT, description = "Loan Repayment", schema = @Schema()) @Valid @RequestBody LoanRepayment body) {
+            @Parameter(in = ParameterIn.DEFAULT, description = "Loan Repayment", schema = @Schema()) @RequestBody LoanRepayment body) {
         if (getObjectMapper().isPresent() && getAcceptHeader().isPresent()) {} else {
             log.warn("ObjectMapper or HttpServletRequest not configured in default TransactionsApi interface so no example is generated");
         }
