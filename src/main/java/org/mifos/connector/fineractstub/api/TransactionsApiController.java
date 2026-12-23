@@ -50,7 +50,7 @@ public class TransactionsApiController implements TransactionsApi {
     }
 
     public ResponseEntity<Void> loanRepayment(
-            @Parameter(in = ParameterIn.DEFAULT, description = "Loan Repayment", schema = @Schema()) @Valid @RequestBody LoanRepayment body) {
+            @Parameter(in = ParameterIn.DEFAULT, description = "Loan Repayment", schema = @Schema()) @RequestBody LoanRepayment body) {
         String accept = request.getHeader("Accept");
         return new ResponseEntity<Void>(HttpStatus.OK);
     }
