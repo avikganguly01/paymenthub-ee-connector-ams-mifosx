@@ -59,10 +59,12 @@ import org.springframework.web.client.RestTemplate;
  */
 public class OnUsTransferService {
 
-    static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+    public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+    /** "true" on an answer that Fineract gave to this key before. */
+    public static final String CACHED_HEADER = "x-served-from-cache";
     static final String CONFLICT_CODE = "error.msg.platform.service.query.conflict";
     /** Keys tried per transfer: the conflicts behind them are transient, so a few are plenty. */
-    static final int MAX_KEYS = 6;
+    public static final int MAX_KEYS = 6;
     private static final int SAVINGS_ACCOUNT_TYPE = 2;
     private static final String DATE_FORMAT = "dd MMMM yyyy";
     /** Fineract codes that are a business refusal of this payment, not a fault. */
@@ -173,9 +175,8 @@ public class OnUsTransferService {
                 Map.entry("transferAmount", amount.toPlainString()),
                 Map.entry("transferDescription", "Payment Hub on-us payment " + transactionId));
         for (int attempt = 1; attempt <= MAX_KEYS; attempt++) {
-            String key = attempt == 1 ? transactionId : transactionId + "#" + attempt;
             HttpHeaders headers = headers(tenant);
-            headers.set(IDEMPOTENCY_KEY_HEADER, key);
+            headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey(transactionId, attempt));
             try {
                 JsonNode response = restTemplate
                         .exchange(url("/accounttransfers"), HttpMethod.POST, new HttpEntity<>(body, headers), JsonNode.class).getBody();
@@ -206,6 +207,11 @@ public class OnUsTransferService {
             }
         }
         throw new OnUsTransferException("On-us transfer " + transactionId + " met Fineract conflicts under " + MAX_KEYS + " keys", null);
+    }
+
+    /** The key for the try after {@code attempt - 1} conflicts. */
+    public static String idempotencyKey(String transactionId, int attempt) {
+        return attempt == 1 ? transactionId : transactionId + "#" + attempt;
     }
 
     /**
@@ -274,7 +280,7 @@ public class OnUsTransferService {
      */
     private void pauseUnlessCached(HttpClientErrorException e) {
         HttpHeaders headers = e.getResponseHeaders();
-        if (headers != null && "true".equalsIgnoreCase(headers.getFirst("x-served-from-cache"))) {
+        if (headers != null && "true".equalsIgnoreCase(headers.getFirst(CACHED_HEADER))) {
             return;
         }
         try {

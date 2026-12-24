@@ -138,6 +138,8 @@ public class ZeebeeWorkers {
                     Exchange ex = new DefaultExchange(camelContext);
                     zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, EXTERNAL_ACCOUNT_ID,
                             TENANT_ID, LOCAL_QUOTE_RESPONSE, PROCESS_TYPE);
+                    // the same on every try, so that Fineract recognises a repeated hold
+                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID));
                     TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
                             TransactionChannelRequestDTO.class);
                     ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
@@ -162,6 +164,8 @@ public class ZeebeeWorkers {
                     Exchange ex = new DefaultExchange(camelContext);
                     zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, TENANT_ID,
                             EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE, TRANSFER_CODE);
+                    // the job's code counts: a hold made by an older version has a random one
+                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID), String.class));
                     TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
                             TransactionChannelRequestDTO.class);
                     ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
@@ -185,6 +189,8 @@ public class ZeebeeWorkers {
                     Exchange ex = new DefaultExchange(camelContext);
                     zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, TENANT_ID,
                             EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE, TRANSFER_CODE);
+                    // the job's code counts: a hold made by an older version has a random one
+                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID), String.class));
                     TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
                             TransactionChannelRequestDTO.class);
                     ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
@@ -270,17 +276,9 @@ public class ZeebeeWorkers {
                         Map<String, Object> variables = job.getVariablesAsMap();
                         zeebeVariablesToCamelProperties(variables, exchange, BOOK_TRANSACTION_ID, TRANSACTION_ID, TENANT_ID,
                                 EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE);
-                        // the same transfer code on every attempt, so Fineract refuses a second posting (PHEE-565)
-                        Optional<String> transferCode = PayeeTransferCode.of(variables, objectMapper);
-                        if (transferCode.isEmpty()) {
-                            // a random code per attempt could credit the payee twice: raise an incident instead
-                            logger.error("Job {} ({}) has neither a transferId in {} nor a transactionId", job.getKey(), job.getType(),
-                                    PayeeTransferCode.SWITCH_TRANSFER_REQUEST);
-                            client.newFailCommand(job.getKey()).retries(0).errorMessage("No transfer code: "
-                                    + PayeeTransferCode.SWITCH_TRANSFER_REQUEST + " has no transferId, or transactionId is missing").send();
+                        if (!setPayeeTransferCode(client, job, exchange)) {
                             return;
                         }
-                        exchange.setProperty(TRANSFER_CODE, transferCode.get());
                         exchange.setProperty(TRANSFER_ACTION, CREATE.name());
                         exchange.setProperty(ZEEBE_JOB_KEY, job.getKey());
 
@@ -402,6 +400,9 @@ public class ZeebeeWorkers {
                     Exchange ex = new DefaultExchange(camelContext);
                     Map<String, Object> variables = job.getVariablesAsMap();
                     zeebeVariablesToCamelProperties(variables, ex, TRANSACTION_ID, TENANT_ID, EXTERNAL_ACCOUNT_ID, CHANNEL_REQUEST);
+                    if (!setPayeeTransferCode(client, job, ex)) {
+                        return;
+                    }
                     ex.setProperty(TRANSFER_ACTION, CREATE.name());
                     ex.setProperty("payeeTenantId", existingVariables.get("payeeTenantId"));
                     ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
@@ -455,6 +456,12 @@ public class ZeebeeWorkers {
                     logWorkerDetails(job);
                     Map<String, Object> existingVariables = job.getVariablesAsMap();
                     logger.debug("Exisiting variables {}", existingVariables);
+                    if (existingVariables.get(TRANSACTION_ID) == null) {
+                        // without it, a second try has no key by which Fineract recognises the repayment
+                        logger.error("Job {} ({}) has no transactionId variable", job.getKey(), job.getType());
+                        client.newFailCommand(job.getKey()).retries(0).errorMessage("Missing job variable transactionId").send();
+                        return;
+                    }
 
                     String accountHoldingInstitutionId = (String) existingVariables.get(ACCOUNT_HOLDING_INSTITUTION_ID);
                     Exchange ex = new DefaultExchange(camelContext);
@@ -530,6 +537,24 @@ public class ZeebeeWorkers {
 
             }).name(WORKER_SEND_CALLBACK).maxJobsActive(workerMaxJobs).open();
         }
+    }
+
+    /**
+     * The same transfer code on every attempt, so Fineract refuses a second posting (PHEE-565). Without one, a random
+     * code per attempt could credit the payee twice: an incident is raised instead, and the result is false.
+     */
+    private boolean setPayeeTransferCode(JobClient client, ActivatedJob job, Exchange exchange) {
+        Optional<String> transferCode = PayeeTransferCode.of(job.getVariablesAsMap(), objectMapper);
+        if (transferCode.isEmpty()) {
+            logger.error("Job {} ({}) has neither a transferId in {} nor a transactionId", job.getKey(), job.getType(),
+                    PayeeTransferCode.SWITCH_TRANSFER_REQUEST);
+            client.newFailCommand(job.getKey()).retries(0).errorMessage(
+                    "No transfer code: " + PayeeTransferCode.SWITCH_TRANSFER_REQUEST + " has no transferId, or transactionId is missing")
+                    .send();
+            return false;
+        }
+        exchange.setProperty(TRANSFER_CODE, transferCode.get());
+        return true;
     }
 
     /**

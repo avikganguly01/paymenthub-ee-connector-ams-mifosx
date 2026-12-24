@@ -27,19 +27,19 @@ class MoneyStepsTest extends FineractRecording {
 
     enum Step {
 
-        HOLD("block-funds", "PREPARE", "transferPrepareFailed", "PAYER", null), //
-        HOLD_API("block-funds", "PREPARE", "transferPrepareFailed", "PAYER", null), //
+        HOLD("block-funds", "PREPARE", "transferPrepareFailed", "PAYER", "tx-1"), //
+        HOLD_API("block-funds", "PREPARE", "transferPrepareFailed", "PAYER", "tx-1"), //
         BOOK("book-funds", "CREATE", "transferCreateFailed", "PAYER", "code-1"), //
         RELEASE("release-block", "RELEASE", "transferReleaseFailed", "PAYEE", "code-1"), //
         COMMIT("payee-commit-transfer-greenbank", "CREATE", "transferCreateFailed", "PAYEE", "switch-1"), //
-        DEPOSIT("payee-deposit-transfer-greenbank", "CREATE", "transferCreateFailed", "PAYEE", null), //
+        DEPOSIT("payee-deposit-transfer-greenbank", "CREATE", "transferCreateFailed", "PAYEE", "switch-1"), //
         LOAN("payee-loan-transfer-greenbank", "CREATE", "transferCreateFailed", null, null);
 
         final String jobType;
         final String action;
         final String failureFlag;
         final String role;
-        /** Null if the connector makes one up; see {@link #today_aCodeMadeUpByTheConnectorIsNewOnEachTry}. */
+        /** The transfer code. A loan has none. */
         final String code;
 
         Step(String jobType, String action, String failureFlag, String role, String code) {
@@ -122,15 +122,6 @@ class MoneyStepsTest extends FineractRecording {
         return "greenbank GET interop:/interoperation/parties/" + party;
     }
 
-    /** The transfer code in the last request. */
-    static String codeSent() {
-        return requests().getLast().getBodyAsString().replaceAll(".*\"transferCode\":\"([^\"]*)\".*", "$1");
-    }
-
-    private static String code(Step step) {
-        return step.code != null ? step.code : codeSent();
-    }
-
     private Outcome run(Step step) {
         return zeebe.run(step.jobType, step.job("MSISDN", PHONE));
     }
@@ -156,13 +147,10 @@ class MoneyStepsTest extends FineractRecording {
 
         Map<String, Object> completed = completed(step.jobType, job);
 
-        String code = code(step);
-        assertVariables(job, completed, step.done(code, ANSWER, "code-from-fineract"));
-        assertThat(received())
-                .isEqualTo(step == Step.LOAN ? List.of(step.request(code)) : List.of(lookup("MSISDN/" + PHONE), step.request(code)));
-        if (step != Step.LOAN) { // see today_aLoanRepaymentHasNoIdempotencyKey
-            assertThat(keysSent()).containsOnlyNulls();
-        }
+        String request = step.request(step.code);
+        assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
+        assertThat(received()).isEqualTo(step == Step.LOAN ? List.of(request) : List.of(lookup("MSISDN/" + PHONE), request));
+        assertThat(keysSent()).containsOnly(step == Step.LOAN ? "tx-1" : null);
     }
 
     @ParameterizedTest
@@ -173,7 +161,7 @@ class MoneyStepsTest extends FineractRecording {
 
         completed(step.jobType, step.job("ALIAS", "my alias"));
 
-        assertThat(received()).containsExactly(lookup("ALIAS/my%20alias"), step.request(code(step)));
+        assertThat(received()).containsExactly(lookup("ALIAS/my%20alias"), step.request(step.code));
     }
 
     @ParameterizedTest
@@ -185,8 +173,8 @@ class MoneyStepsTest extends FineractRecording {
 
         Map<String, Object> completed = completed(step.jobType, job);
 
-        assertVariables(job, completed, step.done(code(step), ANSWER, "code-from-fineract"));
-        assertThat(received()).containsExactly(lookup("MSISDN/" + PHONE), step.request(code(step)).replace("acc-1", QUOTES_ACCOUNT));
+        assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
+        assertThat(received()).containsExactly(lookup("MSISDN/" + PHONE), step.request(step.code).replace("acc-1", QUOTES_ACCOUNT));
     }
 
     /**
@@ -239,7 +227,7 @@ class MoneyStepsTest extends FineractRecording {
         answer("POST", BOTH, 404, refusalWithoutDetails("error.msg.interop.account.not.found"));
 
         assertThat(completed(step)).containsEntry("errorCode", "PayerNotFound").containsEntry("isErrorHandled", true);
-        assertThat(transfersSent()).containsExactly(step.request(code(step)));
+        assertThat(transfersSent()).containsExactly(step.request(step.code));
     }
 
     @ParameterizedTest
@@ -253,9 +241,9 @@ class MoneyStepsTest extends FineractRecording {
 
             Map<String, Object> completed = completed(step.jobType, job);
 
-            String sent = codeSent();
-            assertVariables(job, completed, step.done(sent, "{\"transferCode\":\"%s\",\"alreadyPosted\":true}".formatted(sent), sent));
-            assertThat(received()).containsExactly(lookup("MSISDN/" + PHONE), step.request(sent));
+            String answer = "{\"transferCode\":\"%s\",\"alreadyPosted\":true}".formatted(step.code);
+            assertVariables(job, completed, step.done(step.code, answer, step.code));
+            assertThat(received()).containsExactly(lookup("MSISDN/" + PHONE), step.request(step.code));
         }
         assertRefused(Step.RELEASE, refusal(code), code, "Not possible.");
         assertRefused(Step.LOAN, refusal(code), code, "Not possible.");
@@ -271,9 +259,9 @@ class MoneyStepsTest extends FineractRecording {
 
         Map<String, Object> completed = completed(step.jobType, job);
 
-        assertVariables(job, completed, step.done(code(step), ANSWER, "code-from-fineract"));
-        assertThat(transfersSent()).hasSize(4).containsOnly(step.request(code(step)));
-        if (step != Step.LOAN) { // the pauses of the loan are to change
+        assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
+        assertThat(transfersSent()).hasSize(4).containsOnly(step.request(step.code));
+        if (step != Step.LOAN) { // its pauses are in TransferIdsTest
             // at least 200, 400 and 600 ms; the clock may be a little off
             List<LoggedRequest> requests = requests();
             assertThat(Duration.between(requests.get(1).getLoggedDate().toInstant(), requests.getLast().getLoggedDate().toInstant()))
@@ -317,7 +305,7 @@ class MoneyStepsTest extends FineractRecording {
 
     private void assertSent(Step step, Map<String, Object> job, String extra) {
         completed(step.jobType, job);
-        assertThat(received().getLast()).isEqualTo(step.request(code(step), step.amount("100.10", "100.1"), extra));
+        assertThat(received().getLast()).isEqualTo(step.request(step.code, step.amount("100.10", "100.1"), extra));
     }
 
     @ParameterizedTest
@@ -332,7 +320,7 @@ class MoneyStepsTest extends FineractRecording {
 
             completed(step.jobType, job);
 
-            assertThat(received().getLast()).isEqualTo(step.request(code(step), step.amount(amount, asNumber), ""));
+            assertThat(received().getLast()).isEqualTo(step.request(step.code, step.amount(amount, asNumber), ""));
         }
     }
 
@@ -359,34 +347,6 @@ class MoneyStepsTest extends FineractRecording {
     }
 
     // What later pull requests change on purpose, and what looks like a bug
-
-    /** The booking and the release make one up only if the job has none. */
-    @ParameterizedTest
-    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = { "COMMIT", "LOAN" })
-    void today_aCodeMadeUpByTheConnectorIsNewOnEachTry(Step step) {
-        answer("acc-1");
-        answer("POST", TRANSFERS, 200, ANSWER);
-        Map<String, Object> job = step.job("MSISDN", PHONE);
-        if (step.code != null) {
-            job.remove("transferCode");
-        }
-
-        completed(step.jobType, job);
-        String first = codeSent();
-        completed(step.jobType, job);
-
-        assertThat(List.of(first, codeSent())).doesNotHaveDuplicates()
-                .allMatch(code -> code.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"));
-    }
-
-    @Test
-    void today_aLoanRepaymentHasNoIdempotencyKey() {
-        answer("POST", REPAYMENT, 200, ANSWER);
-
-        completed(Step.LOAN);
-
-        assertThat(keysSent()).containsOnlyNulls();
-    }
 
     /** The workflow then takes its default path, as if the money had moved. */
     @ParameterizedTest
@@ -480,7 +440,7 @@ class MoneyStepsTest extends FineractRecording {
         for (int status : List.of(404, 500)) {
             answer("GET", PARTIES, status, SERVER_ERROR);
             completed(step.jobType, job);
-            assertThat(received().getLast()).isEqualTo(step.request(code(step)).replace("acc-1", QUOTES_ACCOUNT));
+            assertThat(received().getLast()).isEqualTo(step.request(step.code).replace("acc-1", QUOTES_ACCOUNT));
         }
 
         job.remove("externalAccountId");
@@ -565,6 +525,6 @@ class MoneyStepsTest extends FineractRecording {
             added.put(step.failureFlag, true);
         }
         assertVariables(job, completed, added);
-        assertThat(transfersSent()).containsExactly(step.request(code(step)));
+        assertThat(transfersSent()).containsExactly(step.request(step.code));
     }
 }

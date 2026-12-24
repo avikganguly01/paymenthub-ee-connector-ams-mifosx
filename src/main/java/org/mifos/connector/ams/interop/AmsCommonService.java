@@ -18,6 +18,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.apache.camel.Exchange;
 import org.apache.camel.component.cxf.common.message.CxfConstants;
 import org.mifos.connector.ams.camel.cxfrs.CxfrsUtil;
+import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
 import org.mifos.connector.ams.tenant.TenantService;
@@ -113,6 +114,7 @@ public class AmsCommonService {
         String accountHoldingInstitutionId = (String) variables.get(ACCOUNT_HOLDING_INSTITUTION_ID);
         headers.putAll(tenantService.getHeaders(accountHoldingInstitutionId));
         if (amsLocalProperties.enabled()) {
+            headers.put(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, e.getProperty(TRANSACTION_ID, String.class));
             sendRetryingOnConflict("cxfrs:bean:ams.local.loan", e, headers, e.getIn().getBody());
         } else {
             logger.info("-------------- Calling Mock Loan repayment APIs --------------");
@@ -127,22 +129,37 @@ public class AmsCommonService {
      * That is Fineract's optimistic-locking failure: the whole command is rolled back and Fineract asks the caller to
      * try again, which happens when concurrent transfers touch the same account. Any other response is returned at
      * once.
+     *
+     * <p>
+     * With an Idempotency-Key in the headers, each try has its own key, as for an on-us transfer: under the same key
+     * Fineract would answer with the stored conflict.
      */
     @SuppressWarnings("deprecation") // hasOut/setOut: the cxfrs producer answers on the OUT message
     void sendRetryingOnConflict(String endpoint, Exchange e, Map<String, Object> headers, Object body) {
+        String key = (String) headers.get(OnUsTransferService.IDEMPOTENCY_KEY_HEADER);
+        int maxRetries = key == null ? CONFLICT_MAX_RETRIES : OnUsTransferService.MAX_KEYS - 1;
         for (int attempt = 1;; attempt++) {
             if (e.hasOut()) {
                 // drop the previous attempt's response, so the retry is not read back as this attempt's answer
                 e.setOut(null);
             }
             // sendInOut installs the map as the IN headers, so give each attempt its own copy
-            cxfrsUtil.sendInOut(endpoint, e, new HashMap<>(headers), body);
-            if (attempt > CONFLICT_MAX_RETRIES || !isFineractConflict(e)) {
+            Map<String, Object> attemptHeaders = new HashMap<>(headers);
+            if (key != null) {
+                attemptHeaders.put(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, OnUsTransferService.idempotencyKey(key, attempt));
+            }
+            cxfrsUtil.sendInOut(endpoint, e, attemptHeaders, body);
+            if (attempt > maxRetries || !isFineractConflict(e)) {
                 return;
             }
             long backoff = CONFLICT_BACKOFF_MS * attempt + ThreadLocalRandom.current().nextLong(CONFLICT_BACKOFF_MS);
+            if (key != null) {
+                // an old conflict that Fineract has stored needs no pause
+                backoff = "true".equalsIgnoreCase(e.getMessage().getHeader(OnUsTransferService.CACHED_HEADER, String.class)) ? 0
+                        : CONFLICT_BACKOFF_MS;
+            }
             logger.warn("Fineract reported a concurrent modification for transaction {}, retry {}/{} in {} ms",
-                    e.getProperty(TRANSACTION_ID), attempt, CONFLICT_MAX_RETRIES, backoff);
+                    e.getProperty(TRANSACTION_ID), attempt, maxRetries, backoff);
             try {
                 Thread.sleep(backoff);
             } catch (InterruptedException ie) {

@@ -47,7 +47,7 @@ class StubModeTest extends FineractRecording {
         }
     }
 
-    /** The account and the transfer code are the stub's and the connector's own, whoever is paid. */
+    /** The account is the stub's, whoever is paid. */
     @Test
     void aDepositIsSentToTheStub() {
         Map<String, Object> job = Step.DEPOSIT.job("ALIAS", "my alias");
@@ -56,7 +56,7 @@ class StubModeTest extends FineractRecording {
 
         assertVariables(job, completed, DONE_BY_THE_STUB);
         assertThat(received()).containsExactly("greenbank GET /interop/fineract/savingsaccount",
-                Step.DEPOSIT.request(MoneyStepsTest.codeSent()).replace("acc-1", "cde3e5ee-214b-423f-97b0-0a0206aecaaf")
+                Step.DEPOSIT.request(Step.DEPOSIT.code).replace("acc-1", "cde3e5ee-214b-423f-97b0-0a0206aecaaf")
                         .replace("interop:/interoperation/transfers", "/interop/fineract/savingsaccount/transfers"));
     }
 

@@ -8,7 +8,6 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSACTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSFER_CODE;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.util.UUID;
 import org.apache.camel.Exchange;
 import org.apache.camel.Processor;
 import org.mifos.connector.ams.zeebe.ZeebeUtil;
@@ -37,6 +36,12 @@ public class PrepareTransferRequest implements Processor {
 
     @Override
     public void process(Exchange exchange) throws Exception {
+        String transferCode = exchange.getProperty(TRANSFER_CODE, String.class);
+        if (transferCode == null) {
+            // a code made up here would be new on each try, and the money could move twice
+            throw new IllegalStateException("No transfer code for transaction " + exchange.getProperty(TRANSACTION_ID));
+        }
+
         String initiator = zeebeUtil.zeebeVariable(exchange, "initiator", String.class);
         String initiatorType = zeebeUtil.zeebeVariable(exchange, "initiatorType", String.class);
         String scenario = zeebeUtil.zeebeVariable(exchange, "scenario", String.class);
@@ -52,17 +57,6 @@ public class PrepareTransferRequest implements Processor {
         FspMoneyData amount = zeebeUtil.zeebeVariable(exchange, "amount", FspMoneyData.class);
         FspMoneyData fspFee = zeebeUtil.zeebeVariable(exchange, "fspFee", FspMoneyData.class);
         FspMoneyData fspCommission = zeebeUtil.zeebeVariable(exchange, "fspCommission", FspMoneyData.class);
-
-        String existingTransferCode = exchange.getProperty(TRANSFER_CODE, String.class);
-        String transferCode;
-        if (existingTransferCode != null) {
-            logger.info("Existing code not null");
-            transferCode = existingTransferCode;
-        } else {
-            logger.info("Existing code null");
-            transferCode = UUID.randomUUID().toString();
-            exchange.setProperty(TRANSFER_CODE, transferCode);
-        }
 
         String transactionCode = exchange.getProperty(BOOK_TRANSACTION_ID, String.class) != null
                 ? exchange.getProperty(BOOK_TRANSACTION_ID, String.class)
