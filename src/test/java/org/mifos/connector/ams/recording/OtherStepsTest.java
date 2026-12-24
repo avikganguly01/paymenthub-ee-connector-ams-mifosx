@@ -348,6 +348,8 @@ class OtherStepsTest extends FineractRecording {
         completes(CALLBACK, callback("", "{}"), Map.of("callbackSuccessful", "false"));
 
         assertThat(received()).hasSize(4);
+
+        assertThat(runWhileFineractIsDown(CALLBACK, callback("", "{}")).completed()).containsEntry("callbackSuccessful", "false");
     }
 
     /**

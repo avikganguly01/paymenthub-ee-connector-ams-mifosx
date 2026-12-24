@@ -233,6 +233,16 @@ class MoneyStepsTest extends FineractRecording {
     }
 
     @ParameterizedTest
+    @EnumSource
+    void aTransferRefusedWithA404IsARefusal(Step step) {
+        answer("acc-1");
+        answer("POST", BOTH, 404, refusalWithoutDetails("error.msg.interop.account.not.found"));
+
+        assertThat(completed(step)).containsEntry("errorCode", "PayerNotFound").containsEntry("isErrorHandled", true);
+        assertThat(transfersSent()).containsExactly(step.request(code(step)));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = { "error.msg.interop.transfer.already.committed", "error.msg.interop.transfer.already.on.hold" })
     void aRepeatedPostingIsDoneAndARepeatedReleaseOrLoanIsRefused(String code) {
         for (Step step : List.of(Step.BOOK, Step.COMMIT, Step.DEPOSIT)) {
@@ -539,6 +549,7 @@ class MoneyStepsTest extends FineractRecording {
         FINERACT.resetAll();
         answer("acc-1");
         answer("POST", BOTH, 403, refusal);
+        answer("GET", "/savingsaccounts/external-id/.*", 200, "{\"transactions\":[]}");
         Map<String, Object> job = step.job("MSISDN", PHONE);
 
         Map<String, Object> completed = completed(step.jobType, job);
