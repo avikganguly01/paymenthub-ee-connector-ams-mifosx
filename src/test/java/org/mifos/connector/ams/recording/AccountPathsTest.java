@@ -7,7 +7,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -180,33 +179,25 @@ class AccountPathsTest extends FineractRecording {
     @CsvSource({ "status, /interoperation/parties/.*, 502", "status, /interoperation/accounts/acc-1, 500",
             "accountname, /interoperation/accounts/acc-1, 500", "accountname, /clients/7, 500",
             "balance, /interoperation/accounts/acc-1, 500" })
-    void today_aServerErrorIsAnsweredWithAStackTrace(Path path, String failing, int status) {
+    void aServerErrorIsPassedOnWithoutItsText(Path path, String failing, int status) {
         account();
         answer("GET", failing, status, status == 502 ? GATEWAY_ERROR : SERVER_ERROR);
 
-        assertStackTrace(path, status);
+        assertThat(get(BY_PHONE + path, GREENBANK)).isEqualTo(String.valueOf(status));
     }
 
     /** The account is looked up, but then reading it gets no answer, or the account is gone. */
     @ParameterizedTest
     @EnumSource
-    void today_anAccountThatCannotBeReadIsAnsweredWithAStackTrace(Path path) {
+    void anAccountThatCannotBeReadIsAnsweredWithoutABody(Path path) {
         account();
         loseAnswer("GET", ACCOUNT + ".*");
-        assertStackTrace(path, 500);
+        assertThat(get(BY_PHONE + path, GREENBANK)).isEqualTo("500");
 
         if (path != Path.transactions) {
             answer("GET", ACCOUNT, 404, refusal("error.msg.interop.account.not.found"));
-            assertStackTrace(path, 404);
+            assertThat(get(BY_PHONE + path, GREENBANK)).isEqualTo("404");
         }
-    }
-
-    private void assertStackTrace(Path path, int status) {
-        HttpResponse<String> response = send("GET", BY_PHONE + path, GREENBANK, "");
-
-        assertThat(response.statusCode()).isEqualTo(status);
-        assertThat(response.headers().firstValue("Content-Type")).contains("text/plain");
-        assertThat(response.body()).contains("\n\tat ");
     }
 
     @Test
@@ -217,22 +208,6 @@ class AccountPathsTest extends FineractRecording {
 
         assertThat(get(BY_PHONE + "accountname", GREENBANK)).isEqualTo(
                 "200 application/json " + json(Path.accountname.answer.replace("\"data:image/png;base64,AAAA\"", text(refusal))));
-    }
-
-    /** The account is looked up, and then the connector fails before it sends the transfer. */
-    @Test
-    void today_aDepositIsNeverMade() {
-        answer("acc-1");
-        answer("POST", "/interoperation/transfers", 200, "{\"transferCode\":\"code-1\"}");
-        String deposit = """
-                {"payer":{"partyIdInfo":{"partyIdType":"MSISDN","partyIdentifier":"0711000000"}},
-                "payee":{"partyIdInfo":{"partyIdType":"MSISDN","partyIdentifier":"%s"}},"amount":{"amount":"100.10","currency":"USD"}}"""
-                .formatted(PHONE);
-
-        assertThat(describe(send("POST", "/transfer/deposit", GREENBANK, deposit))).isEqualTo("400");
-        assertThat(received()).containsExactly(LOOKUP + "MSISDN/" + PHONE);
-
-        assertThat(describe(send("POST", "/transfer/deposit", GREENBANK, "not JSON"))).isEqualTo("400");
     }
 
     private static final String BATCH = "{\"payerIdentifier\":\"" + PHONE + "\",\"currency\":\"USD\",\"amount\":\"900.10\"}";
@@ -298,21 +273,14 @@ class AccountPathsTest extends FineractRecording {
         assertAnswered(batchHeaders(), BATCH, no("The payer's bank couldn't check the payer's account"));
     }
 
-    /** The caller waits for a callback that never comes. */
     @Test
-    void today_aBatchIsNotAnsweredWhenItsLookupGetsNoAnswer() {
+    void aBatchWhoseLookupFailsIsNotAuthorized() {
         loseAnswer("GET", PARTIES);
-        answerCallback(200);
+        assertAnswered(batchHeaders(), BATCH, no("The payer's bank couldn't check the payer's account"));
 
-        assertThat(authorize("?command=authorize", batchHeaders(), BATCH)).isEqualTo("202");
-        await().during(Duration.ofSeconds(1)).untilAsserted(() -> assertThat(received()).noneMatch(sent -> sent.startsWith("POST")));
-    }
-
-    @Test
-    void today_aServerErrorInTheLookupOfABatchIsAnUnknownPayer() {
+        FINERACT.resetRequests();
         answer("GET", PARTIES, 500, SERVER_ERROR);
-
-        assertAnswered(batchHeaders(), BATCH, no("The payer has no account at this bank"));
+        assertAnswered(batchHeaders(), BATCH, no("The payer's bank couldn't check the payer's account"));
     }
 
     private static String no(String reason) {

@@ -25,7 +25,7 @@ class LoanRepaymentStubTest {
 
     @Test
     void aLoanRepaymentWithoutEveryFieldIsAccepted() throws Exception {
-        mockMvc.perform(post("/transactions/loanrepayment").contentType(MediaType.APPLICATION_JSON).content("{}"))
+        mockMvc.perform(post("/fineract/transactions/loanrepayment").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().is2xxSuccessful());
     }
 }

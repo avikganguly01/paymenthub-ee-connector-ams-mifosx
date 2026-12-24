@@ -54,42 +54,26 @@ spotless {
 }
 
 
-configurations.all {
-    // camel-xml-jaxb (via connector-common) pulls the com.sun.xml.bind
-    // re-publication of the JAXB runtime; the same classes already arrive via
-    // the canonical org.glassfish.jaxb coordinates, and bootJar rejects the
-    // duplicate jaxb-core jar entry.
-    exclude group: 'com.sun.xml.bind', module: 'jaxb-core'
-    exclude group: 'com.sun.xml.bind', module: 'jaxb-impl'
-}
-
 dependencies {
-    // Mifos Platform BOM pins Spring Boot 3.4, Camel 4, CXF 4, Zeebe 8,
-    // Jakarta EE 10 and every other shared library version. Do NOT hardcode
+    // Mifos Platform BOM pins Spring Boot 3.4, Zeebe 8, Jakarta EE 10
+    // and every other shared library version. Do NOT hardcode
     // managed versions. Deployable application -> enforcedPlatform().
     implementation enforcedPlatform('org.mifos:paymenthub-ee-bom:2.0.0-SNAPSHOT')
 
-    implementation 'org.mifos:paymenthub-ee-core:2.0.0-SNAPSHOT'
-    implementation 'org.apache.camel.springboot:camel-spring-boot-starter'
-    implementation 'org.apache.camel:camel-endpointdsl'
-    implementation 'org.apache.camel:camel-undertow'
-    // Camel 4 split camel-cxf; this connector uses the JAXRS side (cxfrs)
-    implementation 'org.apache.camel:camel-cxf-rest'
-    // Spring-XML namespace handler for <cxf:rsClient> in endpoints.xml — in Camel 4
-    // the XML support moved out of camel-cxf into camel-cxf-spring-rest (without it:
-    // "Unable to locate Spring NamespaceHandler for [http://camel.apache.org/schema/cxf]")
-    implementation 'org.apache.camel:camel-cxf-spring-rest'
-    implementation 'org.apache.camel.springboot:camel-jackson-starter'
+    implementation('org.mifos:paymenthub-ee-core:2.0.0-SNAPSHOT') {
+        exclude group: 'org.apache.camel'
+    }
     implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
     implementation 'org.json:json'
-    implementation 'org.apache.cxf:cxf-rt-rs-client'
-    implementation 'org.apache.cxf:cxf-rt-frontend-jaxrs'
     implementation 'io.camunda:zeebe-client-java'
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.junit.jupiter:junit-jupiter-api'
     testImplementation 'org.junit.jupiter:junit-jupiter-engine'
-    testImplementation(testFixtures('org.mifos:paymenthub-ee-core:2.0.0-SNAPSHOT'))
+    testImplementation(testFixtures('org.mifos:paymenthub-ee-core:2.0.0-SNAPSHOT')) {
+        exclude group: 'org.apache.camel'
+    }
     testImplementation 'org.wiremock:wiremock-standalone:3.13.1'
+    testImplementation 'com.tngtech.archunit:archunit:1.4.1'
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     implementation 'org.springframework:spring-web'

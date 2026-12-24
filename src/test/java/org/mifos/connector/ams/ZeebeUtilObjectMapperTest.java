@@ -1,8 +1,6 @@
 package org.mifos.connector.ams;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -10,22 +8,15 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import java.math.BigDecimal;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import org.apache.camel.Exchange;
-import org.apache.camel.impl.DefaultCamelContext;
-import org.apache.camel.support.DefaultExchange;
 import org.junit.jupiter.api.Test;
 import org.mifos.connector.ams.zeebe.ZeebeUtil;
 import org.mifos.connector.common.gsma.dto.GsmaTransfer;
 import org.mifos.connector.common.gsma.dto.Party;
-import org.mifos.connector.common.mojaloop.dto.FspMoneyData;
 
 /**
  * ZeebeUtil used to build its own {@code new ObjectMapper()} instead of the one configured in AmsConnectorApplication.
- * These two tests show what that changed. Both of them fail if ZeebeUtil goes back to a private mapper.
+ * This test shows what that changed. It fails if ZeebeUtil goes back to a private mapper.
  */
 class ZeebeUtilObjectMapperTest {
 
@@ -71,25 +62,5 @@ class ZeebeUtilObjectMapperTest {
 
         assertFalse(withConfigured.contains(":null"), "configured mapper must not write null fields, got: " + withConfigured);
         assertTrue(withPlain.contains(":null"), "a plain mapper does write them, which is the difference this test is about");
-    }
-
-    /**
-     * zeebeVariable deserialises a Zeebe variable into a DTO. The configured mapper ignores unknown properties; a plain
-     * mapper throws, and the throw happens inside a Zeebe job handler, where it leaves the process instance hanging.
-     */
-    @Test
-    void unknownVariableFieldsAreIgnoredWithTheConfiguredMapper() {
-        Map<String, Object> amount = new HashMap<>();
-        amount.put("amount", BigDecimal.TEN);
-        amount.put("currency", "USD");
-        amount.put("aFieldThisDtoDoesNotHave", "x");
-
-        Map<String, Object> variables = new HashMap<>();
-        variables.put("amount", amount);
-        Exchange exchange = new DefaultExchange(new DefaultCamelContext());
-        exchange.setProperty("zeebeVariables", variables);
-
-        assertDoesNotThrow(() -> zeebeUtil(configuredMapper()).zeebeVariable(exchange, "amount", FspMoneyData.class));
-        assertThrows(Exception.class, () -> zeebeUtil(new ObjectMapper()).zeebeVariable(exchange, "amount", FspMoneyData.class));
     }
 }

@@ -96,7 +96,7 @@ class FineractClientTest {
         bank.setPassword("made-up");
         TenantProperties banks = new TenantProperties();
         banks.setTenants(List.of(bank));
-        return new FineractClient(RestClients.builder().build(), new TenantService(banks, ams), ams, stub,
+        return new FineractClient(RestClients.builder().build(), new TenantService(banks), ams, stub,
                 new AmsConnectorApplication().objectMapper()) {
 
             @Override
@@ -158,6 +158,7 @@ class FineractClientTest {
         client.hasDeposit(BANK, "acc-1", "code-1");
         client.quote(BANK, new QuoteFspRequestDTO("tx-1", null, "quote-1", "acc-1", MONEY, AmountType.SEND, PAYER, null));
         client.account(BANK, "acc-1");
+        client.transactions(BANK, "acc-1");
         client.client(BANK, 7);
         client.clientImage(BANK, 7);
         client.savingsAccounts(BANK);
@@ -172,7 +173,8 @@ class FineractClientTest {
                 "GET /account/savingsaccounts/external-id/acc-1?associations=transactions",
                 "POST /interop/quotes {\"transactionCode\":\"tx-1\",\"quoteCode\":\"quote-1\",\"accountId\":\"acc-1\","
                         + "\"amount\":{\"amount\":100.10,\"currency\":\"USD\"},\"amountType\":\"SEND\",\"transactionRole\":\"PAYER\"}",
-                "GET /interop/accounts/acc-1", "GET /customer/clients/7", "GET /customer/clients/7/images", "GET /account/savingsaccounts",
+                "GET /interop/accounts/acc-1", "GET /account/accounts/acc-1/transactions", "GET /customer/clients/7",
+                "GET /customer/clients/7/images", "GET /account/savingsaccounts",
                 "POST /interop/parties/MSISDN/+27710101999 {\"accountId\":\"acc-1\"}", "DELETE /interop/parties/ALIAS/my%20alias");
         assertThat(requests()).allSatisfy(request -> {
             assertThat(request.getHeader("Fineract-Platform-TenantId")).isEqualTo(BANK);
@@ -180,6 +182,17 @@ class FineractClientTest {
             assertThat(request.getHeader("Content-Type")).isEqualTo(request.getBody().length == 0 ? null : "application/json");
         });
         assertThat(keys()).filteredOn(key -> key != null).containsExactly("code-1-PAYER", "tx-1", "tx-1");
+    }
+
+    @Test
+    void anIdentifierCannotLeadToAnotherAddress() {
+        answer(200, "{\"accountId\":\"acc-1\"}");
+
+        client.accountId(BANK, "MSISDN", "a/../b?c;d#e%2F");
+        assertThat(client.accountId(BANK, "MSISDN", "..")).isEmpty();
+        assertThat(client.accountId(BANK, ".", "a")).isEmpty();
+
+        assertThat(sent()).containsExactly("GET /interop/parties/MSISDN/a%2F..%2Fb%3Fc%3Bd%23e%252F");
     }
 
     @Test

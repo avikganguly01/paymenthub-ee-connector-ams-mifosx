@@ -32,11 +32,43 @@ With `false`, a job goes one of three ways:
 | **Sent to Fineract regardless** | `onus-transfer-*`, client and account reads, and the look for an earlier deposit when a transfer of `payee-deposit-transfer-*` has expired |
 
 **The built-in stub** is a small Fineract imitation inside the connector (`org.mifos.connector.fineractstub`). It is a development aid, not a test of anything:
-- It listens on **7070** under `/fineract` (`server.port`, `server.servlet.contextPath`), on every interface. The connector's own API is on **5000** (`camel.server-port`). Neither the image nor the Service publishes 7070, but another pod can reach it at the pod's IP unless a NetworkPolicy blocks it.
+- Its paths begin with `/fineract` and are on both ports (see "Ports and paths"). Whoever reaches the connector reaches the stub too.
 - Its paths are `mock-service.local.*` in the `fin12` profile: lookups at `/fineract/savingsaccount`, transfers at `/fineract/savingsaccount/transfers`, loan repayments at `/fineract/transactions/loanrepayment`.
 - A lookup always returns the same canned account, and a transfer or repayment always returns 200. No balance is checked or moved.
 
 With `false`, a payment "succeeds" without touching any account. Use it only to run the connector's flows with no Fineract.
+
+## Ports and paths
+
+One web server listens on two ports. Every path is on both.
+
+| Setting | Default | Listens on |
+|---|---|---|
+| `camel.server-port` (`CAMEL_SERVER_PORT`) | 5000 | every address |
+| `server.port` (`SERVER_PORT`) | 7070 | `server.address`, by default every address |
+
+| Path | What it does |
+|---|---|
+| `GET /ams/accounts/{identifierType}/{identifier}/status`, `/accountname`, `/balance`, `/transactions` | reads an account in the bank named by `Platform-TenantId` |
+| `GET /ams/accounts/{identifierType}/{identifier}/statemententries` | always answers 204 |
+| `POST /batches/{batchId}?command=authorize` | checks the payer's funds for a batch. When 1000 checks are waiting it answers 503 and accepts nothing |
+| `GET /` | answers 200 |
+| `/fineract/actuator/health` | the health check |
+| `/fineract/swagger-ui.html`, `/fineract/v3/api-docs` | the API pages |
+| `/fineract/savingsaccount`, `/fineract/transactions` | the built-in stub |
+
+Don't set `server.servlet.context-path` (`SERVER_SERVLET_CONTEXT_PATH`). It would move all of these paths.
+
+An account path answers in one of these ways:
+
+| What happened | Answer |
+|---|---|
+| nobody has the identifier | 404 with "No account for ..." |
+| the bank isn't configured | 400 with "Unknown tenant ..." |
+| Fineract answered the lookup with an error | its status |
+| the lookup got no answer, or none that can be read | `status`: 503. The others: 400 without a body |
+| the account was found, and then Fineract answered with an error | its status without a body. `transactions` and the image in `accountname` pass on what Fineract says |
+| the account was found, and then no answer came, or none that can be read | 500 without a body |
 
 ## What Fineract needs
 
@@ -90,6 +122,14 @@ If a restart doesn't help, use this table. "Fineract says no again" means HTTP 4
 - **`inbound_transfer-mifos`** sends `fineractResponseBody` to the sender as the callback. So set it too, to a text, when you end one of its steps.
 - **A refused credit or loan repayment** must not be paid by hand, because the payer gets the money back.
 
+## How a step fails
+
+The job workers follow core's [How a step fails](https://github.com/avikganguly01/paymenthub-ee-core/blob/lite/README.md#how-a-step-fails).
+
+`FineractErrors` decides what an error of Fineract means. If its code is in one of the refusal lists there, the step fails at once. Any other error is tried again. A step that moves money then stops for a person.
+
+To add a code, put it in `REFUSALS` in `FineractErrors` and in the list in `FineractErrorsTest`. Add only a code that means that Fineract has booked nothing and will say the same next time. With any other code a payment is reported as failed although the money has moved.
+
 ## Quotes, lookups and registrations
 
 These steps move no money. If Fineract says no, or doesn't know the account or the bank, the step fails at once. If there is no clear answer, it is tried three times and then fails. A step that fails sets `localQuoteFailed`, `quoteFailed`, `partyLookupFailed` or `interopRegistrationFailed`, with the reason in `errorInformation`, and the workflow decides what happens next.
@@ -100,13 +140,31 @@ A registration that fails can leave the identifier removed from its old account.
 
 Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. All steps that move money use it. The on-us transfer sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
 
-`send-callback` sends the callback once, with the same time limits. It ignores `http.proxyHost` and `javax.net.ssl.keyStore` too.
+`send-callback` sends the callback once, with the same time limits. It ignores `http.proxyHost` and `javax.net.ssl.keyStore` too. So does the answer to a batch authorization, which waits 10 seconds for the caller.
+
+## For those who extended this connector with Camel routes
+
+The connector no longer uses Camel or CXF. A route or processor of your own has to become a controller, a service or a job worker.
+
+| Route | Replaced by |
+|---|---|
+| the paths below `/ams/accounts` and `GET /` | `AccountController` |
+| `POST /batches/{batchId}`, `direct:batch-authorization-check`, `direct:batch-authorization-funds` | `BatchAuthorizationController` |
+| `POST /transfer/deposit` | nothing: it could never make a deposit |
+| `direct:get-external-account` | `FineractClient.accountId` |
+| `direct:send-local-quote` | `Quotes` |
+| `direct:send-transfers` | `PayerFunds`, `PayeeFunds` |
+| `direct:send-transfers-loan` | `PayeeFunds` |
+| `direct:get-party` | `Parties` |
+| `direct:register-party`, `direct:register-party-finx` | `Parties` |
+| `direct:add-interop-identifier-to-account`, `direct:remove-interop-identifier-from-account` | `FineractClient` |
+| `direct:send-callback` | `Callbacks` |
+| `direct:error-handler` | `FineractErrors` |
 
 ## Tech stack
 
 - Java 21
 - Spring Boot 3.4
-- Apache Camel 4 (routes plus the CXF JAX-RS REST client for the Fineract API)
 - Zeebe (Camunda) job workers
 - Gradle build
 - Depends on `paymenthub-ee-bom` (shared version management) and `paymenthub-ee-core`

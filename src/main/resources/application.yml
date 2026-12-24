@@ -1,10 +1,5 @@
 camel:
-  server-port: 5000
-  springboot:
-    main-run-controller: true
-  dataformat:
-    jackson:
-      auto-discover-object-mapper: true
+  server-port: 5000 # the second port of the web server
 
 dfspids: "DFSPID"
 
@@ -51,14 +46,24 @@ springfox:
     open-api:
       v3:
         path: /api-docs
+springdoc:
+  api-docs:
+    path: /fineract/v3/api-docs
+  swagger-ui:
+    path: /fineract/swagger-ui.html
 server:
-  servlet:
-    contextPath: /fineract
   port: 7070
+
+# read only with security.jws.enable=true: these paths need no signature, as before
+jws:
+  exception-endpoints: "authorization/callback,/ams/accounts/,/batches/"
 
 
 
 management:
+  endpoints:
+    web:
+      base-path: /fineract/actuator
   endpoint:
     health:
       enabled: true

@@ -6,6 +6,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
+import java.net.URI;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -148,6 +149,12 @@ public class FineractClient {
     public InteropAccountDTO account(String tenant, String accountId) {
         return read(call(tenant, HttpMethod.GET, ams.interop().host(), ams.interop().accountsPath(), Map.of("externalAccountId", accountId),
                 null), InteropAccountDTO.class);
+    }
+
+    /** Fineract's answer as sent. */
+    public String transactions(String tenant, String accountId) {
+        return call(tenant, HttpMethod.GET, ams.account().host(), ams.interop().accountsPath() + "/transactions",
+                Map.of("externalAccountId", accountId), null);
     }
 
     public ClientData client(String tenant, Object clientId) {
@@ -303,7 +310,13 @@ public class FineractClient {
     @SuppressWarnings("checkstyle:AvoidHidingCauseException") // its text holds the address
     private String send(String tenant, HttpMethod method, String host, String path, Map<String, ?> variables, String body, String key) {
         String address = StringUtils.trimTrailingCharacter(host, '/') + path;
-        RestClient.RequestBodySpec request = http.method(method).uri(ADDRESSES.expand(address, variables))
+        if (variables.containsValue(".") || variables.containsValue("..")) {
+            // no escaping helps: these are taken out on the way, and the rest is another address
+            throw FineractErrors.nobodyHasThisIdentifier();
+        }
+        // what comes after a semicolon would be cut off
+        URI uri = URI.create(ADDRESSES.expand(address, variables).toString().replace(";", "%3B"));
+        RestClient.RequestBodySpec request = http.method(method).uri(uri)
                 .headers(headers -> tenants.getHeaders(tenant).forEach((name, value) -> headers.set(name, String.valueOf(value))));
         if (key != null) {
             request.header(IDEMPOTENCY_KEY_HEADER, key);

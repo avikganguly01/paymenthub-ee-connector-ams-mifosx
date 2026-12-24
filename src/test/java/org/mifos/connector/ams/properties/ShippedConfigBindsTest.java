@@ -3,7 +3,6 @@ package org.mifos.connector.ams.properties;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mifos.connector.AmsConnectorApplication;
@@ -77,10 +76,9 @@ class ShippedConfigBindsTest {
 
     @Test
     void aFineractCnSetupSaysWhyItStops() {
-        for (String setting : List.of("--spring.profiles.active=bb,fincn", "--ams.local.version=cn")) {
-            assertThatThrownBy(() -> new SpringApplication(AmsConnectorApplication.class).run(setting))
-                    .hasStackTraceContaining("Fineract CN is no longer supported");
-        }
+        Map.of("--spring.profiles.active=bb,fincn", "(it is not set)", "--ams.local.version=cn", "(it is \"cn\")")
+                .forEach((setting, version) -> assertThatThrownBy(() -> new SpringApplication(AmsConnectorApplication.class).run(setting))
+                        .hasStackTraceContaining("Fineract CN is no longer supported").hasStackTraceContaining(version));
     }
 
     @Test

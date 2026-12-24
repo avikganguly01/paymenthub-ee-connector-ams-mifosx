@@ -12,22 +12,17 @@ import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.webclient.RestClients;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
 
 /**
- * The on-us transfer (PHEE-486), for Fineract 1.2 only: Fineract CN has none of the endpoints it calls.
- *
- * <p>
- * It has its own {@link FineractClient}, for three reasons: it has time limits of its own, it checks certificates
- * against Java's list, and all its calls go to {@code ams.local.account.host}, also with
+ * The on-us transfer (PHEE-486). It has its own {@link FineractClient}, for three reasons: it has time limits of its
+ * own, it checks certificates against Java's list, and all its calls go to {@code ams.local.account.host}, also with
  * {@code ams.local.enabled=false}. The read timeout ({@code ams.local.onus.read-timeout}, 60s by default) stays well
  * under the default 5-minute job timeout, so a stalled Fineract can't hold a worker thread past it.
  */
 @Configuration
-@ConditionalOnProperty(name = "ams.local.version", havingValue = "1.2")
 public class OnUsTransferConfig {
 
     @Bean

@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
-import org.apache.camel.Processor;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
@@ -15,7 +14,6 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
-import org.springframework.web.client.RestTemplate;
 
 @SpringBootApplication
 @EnableConfigurationProperties({ AmsLocalProperties.class, MockServiceProperties.class, ZeebeProperties.class })
@@ -32,8 +30,8 @@ public class AmsConnectorApplication {
             String version = environment.getProperty("ams.local.version");
             if (environment.matchesProfiles("fincn") || (version != null && !"1.2".equals(version))) {
                 throw new IllegalStateException(
-                        "Fineract CN is no longer supported: remove the fincn profile, and leave ams.local.version at 1.2 (it is \""
-                                + version + "\")");
+                        "Fineract CN is no longer supported: remove the fincn profile, and leave ams.local.version at 1.2 (it is "
+                                + (version == null ? "not set" : "\"" + version + "\"") + ")");
             }
         };
     }
@@ -46,15 +44,5 @@ public class AmsConnectorApplication {
         return objectMapper.setSerializationInclusion(JsonInclude.Include.NON_NULL)
                 .configure(DeserializationFeature.ACCEPT_SINGLE_VALUE_AS_ARRAY, true)
                 .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-    }
-
-    @Bean
-    public Processor pojoToString(ObjectMapper objectMapper) {
-        return exchange -> exchange.getIn().setBody(objectMapper.writeValueAsString(exchange.getIn().getBody()));
-    }
-
-    @Bean
-    public RestTemplate getRestTemplate() {
-        return new RestTemplate();
     }
 }

@@ -59,8 +59,7 @@ public class ZeebeeWorkers {
     @Autowired
     private ZeebeProperties zeebeProperties;
 
-    /** Absent with Fineract CN, which has no on-us transfer. */
-    @Autowired(required = false)
+    @Autowired
     private OnUsTransferJob onUsTransferJob;
 
     @Autowired
@@ -115,12 +114,10 @@ public class ZeebeeWorkers {
                 openStep(WORKER_INTEROP_PARTY_REGISTRATION + dfspid, parties::register, parties::registrationFailed);
                 openStep(WORKER_ACCOUNT_IDENTIFIER + dfspid, accountIdentifiers::identify, null);
 
-                if (onUsTransferJob != null) {
-                    logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
-                    // no variables for a refusal: the transfer returns them itself
-                    zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler(moneyStep(onUsTransferJob::run, null))
-                            .name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
-                }
+                logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
+                // no variables for a refusal: the transfer returns them itself
+                zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler(moneyStep(onUsTransferJob::run, null))
+                        .name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
             }
 
             // job type has no DFSP suffix, so register it once, not once per DFSP

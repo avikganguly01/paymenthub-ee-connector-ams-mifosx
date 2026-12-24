@@ -1,5 +1,7 @@
 package org.mifos.connector.ams.fineract;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -49,7 +51,7 @@ public final class FineractErrors {
     public record FineractError(int status, String code, String message, ErrorResponse payload) {
     }
 
-    static FineractError of(RestClientResponseException answer) {
+    public static FineractError of(RestClientResponseException answer) {
         int status = answer.getStatusCode().value();
         try {
             JsonNode body = JSON.readTree(answer.getResponseBodyAsByteArray());
@@ -58,6 +60,11 @@ public final class FineractErrors {
         } catch (IOException notFineracts) {
             return new FineractError(status, null, answer.getStatusText(), null);
         }
+    }
+
+    static RestClientResponseException nobodyHasThisIdentifier() {
+        String body = "{\"userMessageGlobalisationCode\":\"" + NOBODY_HAS_THIS_IDENTIFIER + "\"}";
+        return new RestClientResponseException("Not asked in Fineract", 404, "Not Found", null, body.getBytes(UTF_8), UTF_8);
     }
 
     private static String text(JsonNode body, String field, String otherwise) {
