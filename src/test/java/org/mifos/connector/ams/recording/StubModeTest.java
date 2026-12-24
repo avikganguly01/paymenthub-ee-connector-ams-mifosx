@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -34,13 +35,16 @@ class StubModeTest extends FineractRecording {
 
     @DynamicPropertySource
     static void stubsHost(DynamicPropertyRegistry registry) {
-        registry.add("mock-service.local.interop.host", FINERACT::baseUrl);
-        registry.add("mock-service.local.loan.host", FINERACT::baseUrl);
+        registry.add("mock-service.local.interop.host", () -> FINERACT.baseUrl() + "/interop");
+        registry.add("mock-service.local.loan.host", () -> FINERACT.baseUrl() + "/loan");
     }
 
     @BeforeEach
     void passRequestsOnToTheStub() {
-        FINERACT.stubFor(any(urlPathMatching("/fineract/.*")).willReturn(aResponse().proxiedFrom("http://localhost:" + stub)));
+        for (String api : List.of("/interop", "/loan")) {
+            FINERACT.stubFor(any(urlPathMatching(api + "/fineract/.*"))
+                    .willReturn(aResponse().proxiedFrom("http://localhost:" + stub).withProxyUrlPrefixToRemove(api)));
+        }
     }
 
     /** The account and the transfer code are the stub's and the connector's own, whoever is paid. */
@@ -51,16 +55,16 @@ class StubModeTest extends FineractRecording {
         Map<String, Object> completed = completed(Step.DEPOSIT.jobType, job);
 
         assertVariables(job, completed, DONE_BY_THE_STUB);
-        assertThat(received()).containsExactly("greenbank GET /fineract/savingsaccount",
-                Step.DEPOSIT.request(MoneyStepsTest.codeSent(), "\"accountId\":\"cde3e5ee-214b-423f-97b0-0a0206aecaaf\",", "100.10", "")
-                        .replace("~/interoperation/transfers", "/fineract/savingsaccount/transfers"));
+        assertThat(received()).containsExactly("greenbank GET /interop/fineract/savingsaccount",
+                Step.DEPOSIT.request(MoneyStepsTest.codeSent()).replace("acc-1", "cde3e5ee-214b-423f-97b0-0a0206aecaaf")
+                        .replace("interop:/interoperation/transfers", "/interop/fineract/savingsaccount/transfers"));
     }
 
     @Test
     void aLoanRepaymentIsSentToTheStub() {
         completes(Step.LOAN.jobType, Step.LOAN.job("MSISDN", PHONE), DONE_BY_THE_STUB);
-        assertThat(received()).containsExactly(Step.LOAN.request(null).replace("~/interoperation/transactions/000000012/loanrepayment",
-                "/fineract/transactions/loanrepayment"));
+        assertThat(received()).containsExactly(Step.LOAN.request(null).replace("loan:/interoperation/transactions/000000012/loanrepayment",
+                "/loan/fineract/transactions/loanrepayment"));
     }
 
     @ParameterizedTest
@@ -102,14 +106,14 @@ class StubModeTest extends FineractRecording {
     void theAccountIdentifierAndTheCallbackAreTheSameAsWithFineract() {
         completes("account-identifier-greenbank", OtherStepsTest.identify("S000000012"), OtherStepsTest.identified("S", "000000012"));
 
-        answer("POST", "/callback", 200, "");
+        answerCallback(200);
         completes("send-callback", OtherStepsTest.callback("", "{}"), Map.of("callbackSuccessful", "true"));
-        assertThat(received()).containsExactly("POST ~/callback text/plain;charset=ISO-8859-1 { }");
+        assertThat(received()).containsExactly("POST /callback text/plain;charset=ISO-8859-1 { }");
     }
 
     @Test
     void today_anOnUsTransferStillAsksFineract() {
         assertThat(completed("onus-transfer-greenbank", OnUsTransferTest.JOB)).containsEntry("errorCode", "PayerNotFound");
-        assertThat(received()).containsExactly("greenbank GET ~/interoperation/parties/MSISDN/" + PHONE);
+        assertThat(received()).containsExactly("greenbank GET account:/interoperation/parties/MSISDN/" + PHONE);
     }
 }

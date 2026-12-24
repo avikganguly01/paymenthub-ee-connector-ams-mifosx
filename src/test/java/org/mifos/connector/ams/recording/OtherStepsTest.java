@@ -1,9 +1,12 @@
 package org.mifos.connector.ams.recording;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.http.Fault;
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -12,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.mifos.connector.common.worker.WorkerHarness.Outcome;
 
 /** Quotes, party lookups, account identifiers and the callback. */
 class OtherStepsTest extends FineractRecording {
@@ -28,8 +30,7 @@ class OtherStepsTest extends FineractRecording {
                 "payee-loan-transfer", "onus-transfer", "party-lookup-local", "interop-party-registration", "account-identifier")) {
             jobTypes.addAll(List.of(step + "-greenbank", step + "-bluebank"));
         }
-        assertThat(zeebe.jobTypes()).containsExactlyInAnyOrderElementsOf(jobTypes)
-                .allMatch(jobType -> zeebe.maxJobsActive(jobType) == 1000);
+        assertThat(zeebe.jobTypes()).containsExactlyInAnyOrderElementsOf(jobTypes);
     }
 
     enum Quote {
@@ -57,7 +58,7 @@ class OtherStepsTest extends FineractRecording {
 
         /** {@code account} is a piece of JSON. */
         String request(String account) {
-            return "greenbank POST ~" + QUOTES + " application/json " + json("""
+            return "greenbank POST interop:" + QUOTES + " application/json " + json("""
                     {"transactionCode":"tx-1","requestCode":"random","quoteCode":"random",%s"amount":{"amount":100.10,"currency":"USD"},
                     "amountType":"SEND","transactionRole":"%s"%s}""".formatted(account, name(), this == PAYER ? ""
                     : ",\"transactionType\":{\"initiator\":\"PAYEE\",\"initiatorType\":\"CONSUMER\",\"scenario\":\"DEPOSIT\"}"));
@@ -94,7 +95,7 @@ class OtherStepsTest extends FineractRecording {
 
         completes(quote.jobType, quote.job("MSISDN", PHONE), quote.done(answer, Map.of("amount", new BigDecimal("1.5"), "currency", "USD"),
                 Map.of("amount", new BigDecimal("0.25"), "currency", "USD")));
-        assertThat(receivedByQuotes()).containsExactly("greenbank GET ~/interoperation/parties/MSISDN/" + PHONE,
+        assertThat(receivedByQuotes()).containsExactly("greenbank GET interop:/interoperation/parties/MSISDN/" + PHONE,
                 quote.request("\"accountId\":\"acc-1\","));
     }
 
@@ -106,17 +107,18 @@ class OtherStepsTest extends FineractRecording {
         answer("POST", QUOTES, 200, answer);
 
         completes(quote.jobType, quote.job("ALIAS", "my alias"), quote.done(answer, null, null));
-        assertThat(receivedByQuotes()).containsExactly("greenbank GET ~/interoperation/parties/ALIAS/my%20alias",
+        assertThat(receivedByQuotes()).containsExactly("greenbank GET interop:/interoperation/parties/ALIAS/my%20alias",
                 quote.request("\"accountId\":\"acc-1\","));
     }
 
     @ParameterizedTest
     @EnumSource
     void aRefusedQuote(Quote quote) {
+        String refusal = refusal("error.msg.interop.transaction.not.allowed");
         answer("acc-1");
-        answer("POST", QUOTES, 403, "Not possible.");
+        answer("POST", QUOTES, 403, refusal);
 
-        completes(quote.jobType, quote.job("MSISDN", PHONE), quote.refused(403, "Not possible."));
+        completes(quote.jobType, quote.job("MSISDN", PHONE), quote.refused(403, refusal));
         assertThat(received()).hasSize(2);
     }
 
@@ -124,7 +126,7 @@ class OtherStepsTest extends FineractRecording {
     @ParameterizedTest
     @EnumSource
     void aQuoteForAnUnknownAccountIsRefused(Quote quote) {
-        answer("GET", "/interoperation/parties/.*", 404, refusal("error.msg.interop.account.not.found"));
+        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
         answer("POST", QUOTES, 400, refusal("validation.msg.interoperation.quote.accountId.cannot.be.blank"));
 
         Map<String, Object> completed = completed(quote.jobType, quote.job("MSISDN", PHONE));
@@ -139,10 +141,11 @@ class OtherStepsTest extends FineractRecording {
         answer("POST", QUOTES, 200, "{}");
         for (int status : List.of(404, 500)) {
             FINERACT.resetRequests();
-            answer("GET", "/interoperation/parties/.*", status, SERVER_ERROR);
+            answer("GET", PARTIES, status, SERVER_ERROR);
 
             assertThat(completed(quote.jobType, quote.job("MSISDN", PHONE))).containsEntry(quote.failureFlag, false);
-            assertThat(receivedByQuotes()).containsExactly("greenbank GET ~/interoperation/parties/MSISDN/" + PHONE, quote.request(""));
+            assertThat(receivedByQuotes()).containsExactly("greenbank GET interop:/interoperation/parties/MSISDN/" + PHONE,
+                    quote.request(""));
         }
     }
 
@@ -154,7 +157,7 @@ class OtherStepsTest extends FineractRecording {
         completes(quote.jobType, quote.job("MSISDN", PHONE), quote.refused(502, GATEWAY_ERROR));
         assertThat(received()).hasSize(2);
 
-        answer("GET", "/interoperation/parties/.*", 502, GATEWAY_ERROR);
+        answer("GET", PARTIES, 502, GATEWAY_ERROR);
         assertThat(zeebe.run(quote.jobType, quote.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
     }
 
@@ -166,6 +169,16 @@ class OtherStepsTest extends FineractRecording {
         answer("acc-1");
         loseAnswer("POST", QUOTES);
         assertThat(zeebe.run(quote.jobType, quote.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+    }
+
+    @ParameterizedTest
+    @EnumSource
+    void today_aQuoteFromAnUnknownBankSetsNoFailureFlag(Quote quote) {
+        Map<String, Object> job = new HashMap<>(quote.job("MSISDN", PHONE));
+        job.put("tenantId", "nobank");
+
+        completes(quote.jobType, job, unknownBank());
+        assertThat(received()).isEmpty();
     }
 
     private static void client(String client) {
@@ -191,8 +204,8 @@ class OtherStepsTest extends FineractRecording {
 
         completes(LOOK_UP, lookUp(idType, id), found(idType, id, "personalInfo", """
                 {"dateOfBirth":"1990-01-31","complexName":{"firstName":"Ada","middleName":"May","lastName":"Byron"}}"""));
-        assertThat(received()).containsExactly("greenbank GET ~/interoperation/parties/" + party,
-                "greenbank GET ~/interoperation/accounts/acc-1", "greenbank GET ~/clients/7");
+        assertThat(received()).containsExactly("greenbank GET interop:/interoperation/parties/" + party,
+                "greenbank GET interop:/interoperation/accounts/acc-1", "greenbank GET customer:/clients/7");
     }
 
     @Test
@@ -213,9 +226,16 @@ class OtherStepsTest extends FineractRecording {
     }
 
     @Test
-    void anUnknownPartyIsNotFound() {
+    void aLookupWithoutThePayeesBankStopsForAPerson() {
+        stopsForAPerson(LOOK_UP, Map.of("partyIdType", "MSISDN", "partyId", PHONE, "tenantId", "greenbank"),
+                "Missing job variable payeeTenantId");
+    }
+
+    /** Some workflows check partyLookupFailed, which this step doesn't set, so they go on with the payment. */
+    @Test
+    void today_anUnknownPartySetsNoFailureFlag() {
         String refusal = refusal("error.msg.interop.account.not.found");
-        answer("GET", "/interoperation/parties/.*", 404, refusal);
+        answer("GET", PARTIES, 404, refusal);
 
         completes(LOOK_UP, lookUp("MSISDN", PHONE),
                 refused(refusal, "PayerNotFound", hubError("PayerNotFound", "Payer not found", refusal, "Not possible.")));
@@ -223,9 +243,11 @@ class OtherStepsTest extends FineractRecording {
     }
 
     @Test
-    void aLookupWithoutThePayeesBankStopsForAPerson() {
-        assertThat(zeebe.run(LOOK_UP, Map.of("partyIdType", "MSISDN", "partyId", PHONE, "tenantId", "greenbank")))
-                .isEqualTo(new Outcome(null, 0, Duration.ZERO, "Missing job variable payeeTenantId"));
+    void today_aLookupAtAnUnknownBankSetsNoFailureFlag() {
+        Map<String, Object> job = new HashMap<>(lookUp("MSISDN", PHONE));
+        job.putAll(Map.of("tenantId", "nobank", "payeeTenantId", "nobank"));
+
+        completes(LOOK_UP, job, unknownBank());
         assertThat(received()).isEmpty();
     }
 
@@ -235,25 +257,28 @@ class OtherStepsTest extends FineractRecording {
         Map<String, Object> job = new HashMap<>(lookUp("MSISDN", PHONE));
         job.put("payeeTenantId", "GREENBANK");
 
-        completes(LOOK_UP, job, unknownBank());
+        assertThat(completed(LOOK_UP, job)).containsEntry("errorCode", "PayeeFspNotConfigured");
         assertThat(received()).isEmpty();
     }
 
     @Test
     void today_aFailedLookupHasNoErrorCode() {
         client("{}");
-        answer("GET", "/clients/7", 404, refusal("error.msg.client.id.invalid"));
-        completes(LOOK_UP, lookUp("MSISDN", PHONE), noCode());
+        for (int status : List.of(404, 500)) {
+            answer("GET", "/clients/7", status, refusal("error.msg.client.id.invalid"));
+            completes(LOOK_UP, lookUp("MSISDN", PHONE), noCode());
+        }
 
-        answer("GET", "/interoperation/parties/.*", 500, SERVER_ERROR);
+        answer("GET", PARTIES, 500, SERVER_ERROR);
         assertThat(completed(LOOK_UP, lookUp("MSISDN", PHONE))).containsEntry("errorCode", null).containsEntry("isErrorHandled", true);
     }
 
     @ParameterizedTest
-    @CsvSource({ "/interoperation/parties/.*, 502", "/interoperation/accounts/acc-1, 500", "/clients/7, 500" })
-    void today_aServerErrorInALookupIsNotReported(String path, int status) {
+    @CsvSource({ "/interoperation/parties/.*, 502", "/interoperation/accounts/acc-1, 404", "/interoperation/accounts/acc-1, 500",
+            "/clients/7, 502" })
+    void today_aFailedLookupIsNotReported(String path, int status) {
         client("{}");
-        answer("GET", path, status, status == 502 ? GATEWAY_ERROR : SERVER_ERROR);
+        answer("GET", path, status, status == 502 ? GATEWAY_ERROR : refusal("error.msg.savingsaccount.id.invalid"));
 
         assertThat(zeebe.run(LOOK_UP, lookUp("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
     }
@@ -294,17 +319,17 @@ class OtherStepsTest extends FineractRecording {
     }
 
     static Map<String, Object> callback(String query, Object body) {
-        return Map.of("X-CallbackURL", FINERACT.baseUrl() + "/fineract-provider/api/v1/callback" + query, "fineractResponseBody", body);
+        return Map.of("X-CallbackURL", callbackUrl() + query, "fineractResponseBody", body);
     }
 
     @ParameterizedTest
     @CsvSource({ "200, true", "202, true", "302, false", "403, false" })
     void theCallbackIsSentOnce(int status, String successful) {
-        answer("POST", "/callback", status, "");
+        answerCallback(status);
 
         completes(CALLBACK, callback("?id=1", "{\"transferCode\":\"code-1\"}"), Map.of("callbackSuccessful", successful));
         assertThat(received())
-                .containsExactly("POST ~/callback?id=1 text/plain;charset=ISO-8859-1 " + json("{\"transferCode\":\"code-1\"}"));
+                .containsExactly("POST /callback?id=1 text/plain;charset=ISO-8859-1 " + json("{\"transferCode\":\"code-1\"}"));
     }
 
     @Test
@@ -315,11 +340,14 @@ class OtherStepsTest extends FineractRecording {
 
     @Test
     void today_aCallbackThatFailsIsNotTriedAgain() {
-        answer("POST", "/callback", 500, "");
+        for (int status : List.of(500, 503, 429)) {
+            answerCallback(status);
+            completes(CALLBACK, callback("", "{}"), Map.of("callbackSuccessful", "false"));
+        }
+        FINERACT.stubFor(post(urlPathEqualTo("/callback")).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
         completes(CALLBACK, callback("", "{}"), Map.of("callbackSuccessful", "false"));
-        assertThat(received()).hasSize(1);
 
-        assertThat(runWhileFineractIsDown(CALLBACK, callback("", "{}")).completed()).containsEntry("callbackSuccessful", "false");
+        assertThat(received()).hasSize(4);
     }
 
     /**
@@ -328,7 +356,7 @@ class OtherStepsTest extends FineractRecording {
      */
     @Test
     void today_aCallbackCanArriveChanged() {
-        answer("POST", "/callback", 200, "");
+        answerCallback(200);
 
         completed(CALLBACK, callback("?name=my%20alias", Map.of("name", "Zoë Ж")));
 

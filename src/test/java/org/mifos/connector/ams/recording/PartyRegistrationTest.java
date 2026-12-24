@@ -14,7 +14,7 @@ import org.springframework.test.context.TestPropertySource;
 class PartyRegistrationTest extends FineractRecording {
 
     private static final String REGISTER = "interop-party-registration-greenbank";
-    private static final String ACCOUNTS = "greenbank GET ~/savingsaccounts";
+    private static final String ACCOUNTS = "greenbank GET account:/savingsaccounts";
     private static final Map<String, Object> DONE = Map.of("interopRegistrationFailed", false, "accountCurrency", "UGX");
 
     private static Map<String, Object> job(String idType, String id) {
@@ -29,7 +29,7 @@ class PartyRegistrationTest extends FineractRecording {
     }
 
     private static String call(String method, String party) {
-        return "greenbank " + method + " ~/interoperation/parties/" + party;
+        return "greenbank " + method + " interop:/interoperation/parties/" + party;
     }
 
     private static String register(String party) {
@@ -40,8 +40,8 @@ class PartyRegistrationTest extends FineractRecording {
     @CsvSource({ "MSISDN, +27710101999, MSISDN/+27710101999", "ALIAS, my alias, ALIAS/my%20alias" })
     void anIdentifierNobodyHasIsRegistered(String idType, String id, String party) {
         accounts();
-        answer("GET", "/interoperation/parties/.*", 404, refusal("error.msg.interop.account.not.found"));
-        answer("POST", "/interoperation/parties/.*", 200, "{\"accountId\":\"acc-1\"}");
+        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
+        answer("POST", PARTIES, 200, "{\"accountId\":\"acc-1\"}");
 
         completes(REGISTER, job(idType, id), DONE);
         assertThat(received()).containsExactly(ACCOUNTS, call("GET", party), register(party));
@@ -60,8 +60,8 @@ class PartyRegistrationTest extends FineractRecording {
     void anIdentifierOfAnotherAccountIsMovedToThisOne() {
         accounts();
         answer("acc-other");
-        answer("DELETE", "/interoperation/parties/.*", 200, "{\"accountId\":\"acc-other\"}");
-        answer("POST", "/interoperation/parties/.*", 200, "{\"accountId\":\"acc-1\"}");
+        answer("DELETE", PARTIES, 200, "{\"accountId\":\"acc-other\"}");
+        answer("POST", PARTIES, 200, "{\"accountId\":\"acc-1\"}");
 
         completes(REGISTER, job("ALIAS", "my alias"), DONE);
         assertThat(received()).containsExactly(ACCOUNTS, call("GET", "ALIAS/my%20alias"), call("DELETE", "ALIAS/my%20alias"),
@@ -74,11 +74,12 @@ class PartyRegistrationTest extends FineractRecording {
     void aRefusedCallFailsTheRegistration(String method, String path, String currency, int calls) {
         accounts();
         answer("acc-other");
-        answer("DELETE", "/interoperation/parties/.*", 200, "{}");
-        answer("POST", "/interoperation/parties/.*", 200, "{}");
-        answer(method, path, 403, "Not possible.");
+        answer("DELETE", PARTIES, 200, "{}");
+        answer("POST", PARTIES, 200, "{}");
+        String refusal = refusal("error.msg.interop.transaction.not.allowed");
+        answer(method, path, 403, refusal);
 
-        completes(REGISTER, job("MSISDN", PHONE), failed(403, "Not possible.", currency));
+        completes(REGISTER, job("MSISDN", PHONE), failed(403, refusal, currency));
         assertThat(received()).hasSize(calls);
     }
 
@@ -106,8 +107,8 @@ class PartyRegistrationTest extends FineractRecording {
     @Test
     void today_anIdentifierIsRegisteredWhenItsLookupFails() {
         accounts();
-        answer("GET", "/interoperation/parties/.*", 500, SERVER_ERROR);
-        answer("POST", "/interoperation/parties/.*", 200, "{}");
+        answer("GET", PARTIES, 500, SERVER_ERROR);
+        answer("POST", PARTIES, 200, "{}");
 
         completes(REGISTER, job("MSISDN", PHONE), DONE);
         assertThat(received()).last().isEqualTo(register("MSISDN/" + PHONE));
@@ -119,7 +120,7 @@ class PartyRegistrationTest extends FineractRecording {
         completes(REGISTER, job("MSISDN", PHONE), failed(502, GATEWAY_ERROR, null));
 
         accounts();
-        answer("GET", "/interoperation/parties/.*", 502, GATEWAY_ERROR);
+        answer("GET", PARTIES, 502, GATEWAY_ERROR);
         assertThat(zeebe.run(REGISTER, job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
     }
 
@@ -129,7 +130,7 @@ class PartyRegistrationTest extends FineractRecording {
 
         accounts();
         answer("acc-other");
-        loseAnswer("DELETE", "/interoperation/parties/.*");
+        loseAnswer("DELETE", PARTIES);
         assertThat(zeebe.run(REGISTER, job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
     }
 

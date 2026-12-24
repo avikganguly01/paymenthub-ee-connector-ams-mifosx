@@ -46,7 +46,7 @@ class OnUsTransferTest extends FineractRecording {
 
         List<String> expected = new ArrayList<>(lookups("MSISDN/" + PHONE, "payer-account", 7));
         expected.addAll(lookups("ALIAS/my%20alias", "payee-account", 8));
-        expected.add("greenbank POST ~/accounttransfers application/json " + json("""
+        expected.add("greenbank POST account:/accounttransfers application/json " + json("""
                 {"fromOfficeId":1,"fromClientId":7,"fromAccountType":2,"fromAccountId":11,
                 "toOfficeId":2,"toClientId":8,"toAccountType":2,"toAccountId":12,"dateFormat":"dd MMMM yyyy","locale":"en",
                 "transferDate":"%s","transferAmount":"100.10","transferDescription":"Payment Hub on-us payment tx-1"}"""
@@ -56,8 +56,8 @@ class OnUsTransferTest extends FineractRecording {
     }
 
     private static List<String> lookups(String party, String externalId, int client) {
-        return List.of("greenbank GET ~/interoperation/parties/" + party, "greenbank GET ~/savingsaccounts/external-id/" + externalId,
-                "greenbank GET ~/clients/" + client);
+        return List.of("greenbank GET account:/interoperation/parties/" + party,
+                "greenbank GET account:/savingsaccounts/external-id/" + externalId, "greenbank GET account:/clients/" + client);
     }
 
     private static List<String> keys() {
@@ -94,6 +94,26 @@ class OnUsTransferTest extends FineractRecording {
     }
 
     @Test
+    void aSixthConflictEndsTheTry() {
+        answerConflictFirst(6, "/accounttransfers");
+
+        assertThat(zeebe.run(ON_US, JOB).retriesLeft()).isEqualTo(2);
+        assertThat(keys()).containsExactly("tx-1", "tx-1#2", "tx-1#3", "tx-1#4", "tx-1#5", "tx-1#6");
+    }
+
+    /** Some HTTP clients repeat a request by themselves after these answers. */
+    @Test
+    void aTransferIsSentOnceInATry() {
+        loseAnswer("POST", "/accounttransfers");
+        zeebe.run(ON_US, JOB);
+        for (int status : List.of(503, 429)) {
+            answer("POST", "/accounttransfers", status, SERVER_ERROR);
+            zeebe.run(ON_US, JOB);
+        }
+        assertThat(keys()).containsExactly("tx-1", "tx-1", "tx-1");
+    }
+
+    @Test
     void today_aServerErrorIsTriedAgainAtOnce() {
         answer("POST", "/accounttransfers", 500, "{}");
         assertThat(zeebe.run(ON_US, JOB)).isEqualTo(triedAgain("Fineract unreachable for on-us transfer tx-1: InternalServerError"));
@@ -106,7 +126,6 @@ class OnUsTransferTest extends FineractRecording {
     void today_noAnswerIsTriedAgainAtOnce() {
         loseAnswer("POST", "/accounttransfers");
         assertThat(zeebe.run(ON_US, JOB)).isEqualTo(triedAgain("Fineract unreachable for on-us transfer tx-1: ResourceAccessException"));
-        assertThat(keys()).containsOnly("tx-1");
 
         assertThat(runWhileFineractIsDown(ON_US, JOB))
                 .isEqualTo(triedAgain("Looking up the payer for on-us transfer tx-1 failed: ResourceAccessException"));

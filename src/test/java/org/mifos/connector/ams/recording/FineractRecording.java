@@ -1,7 +1,9 @@
 package org.mifos.connector.ams.recording;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.request;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -15,10 +17,13 @@ import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.camunda.zeebe.client.ZeebeClient;
+import java.io.IOException;
+import java.net.ServerSocket;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -34,7 +39,6 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.util.TestSocketUtils;
 
 /**
  * The set-up of the recordings: the connector as shipped, WorkerHarness as Zeebe and WireMock as Fineract. The
@@ -52,14 +56,15 @@ abstract class FineractRecording {
     static final String SERVER_ERROR = "{\"status\":500,\"error\":\"Internal Server Error\"}";
     static final String GATEWAY_ERROR = "<html>Bad Gateway</html>";
 
+    static final String PARTIES = "/interoperation/parties/.*";
+
     private static final String API = "/fineract-provider/api/v1";
     /** mifos:password, from application-bb.yml. */
     static final String LOGIN = "Basic bWlmb3M6cGFzc3dvcmQ=";
     private static final ObjectMapper JSON = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     // Without http2PlainDisabled, WireMock loses the body of a request that offers to switch to HTTP/2, as CXF's do.
-    static final WireMockServer FINERACT = new WireMockServer(
-            options().port(TestSocketUtils.findAvailableTcpPort()).http2PlainDisabled(true));
+    static final WireMockServer FINERACT = new WireMockServer(options().port(freePort()).http2PlainDisabled(true));
 
     static {
         FINERACT.start();
@@ -89,12 +94,28 @@ abstract class FineractRecording {
 
     @DynamicPropertySource
     static void hostsPortAndKeyStore(DynamicPropertyRegistry registry) {
-        int port = TestSocketUtils.findAvailableTcpPort();
+        int port = freePort();
         registry.add("camel.server-port", () -> port);
-        for (String api : List.of("interop", "customer", "account", "auth", "loan")) {
-            registry.add("ams.local." + api + ".host", FINERACT::baseUrl);
+        // each setting its own prefix, so that a request to the wrong host shows
+        for (String api : List.of("interop", "customer", "account", "loan")) {
+            registry.add("ams.local." + api + ".host", () -> FINERACT.baseUrl() + "/" + api);
         }
         registry.add("ams.local.keystore-path", () -> System.getProperty("java.home") + "/lib/security/cacerts");
+    }
+
+    /**
+     * A port that is free on all addresses. Spring's TestSocketUtils looks only at localhost, and may return a port
+     * that an outgoing connection takes before the connector starts.
+     */
+    private static int freePort() {
+        while (true) {
+            int port = ThreadLocalRandom.current().nextInt(10_000, 30_000);
+            try (ServerSocket socket = new ServerSocket(port)) {
+                return socket.getLocalPort();
+            } catch (IOException taken) {
+                // try another one
+            }
+        }
     }
 
     @BeforeEach
@@ -111,26 +132,35 @@ abstract class FineractRecording {
 
     /** Fineract's answer to the party lookup, which nearly every step calls first. */
     static void answer(String externalAccountId) {
-        answer("GET", "/interoperation/parties/.*", 200, "{\"accountId\":\"" + externalAccountId + "\"}");
+        answer("GET", PARTIES, 200, "{\"accountId\":\"" + externalAccountId + "\"}");
     }
 
+    /** Answers this path under each of the host settings. */
     static void answer(String method, String path, int status, String body) {
-        FINERACT.stubFor(request(method, urlPathMatching(API + path))
+        FINERACT.stubFor(request(method, urlPathMatching("/\\w+" + API + path))
                 .willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body)));
     }
 
     /** The first {@code times} requests meet a conflict; after them, the answer given before counts. */
     static void answerConflictFirst(int times, String path) {
         for (int i = 0; i < times; i++) {
-            FINERACT.stubFor(request("POST", urlPathMatching(API + path)).inScenario("conflict")
+            FINERACT.stubFor(request("POST", urlPathMatching("/\\w+" + API + path)).inScenario("conflict")
                     .whenScenarioStateIs(i == 0 ? Scenario.STARTED : "conflict " + i).willSetStateTo("conflict " + (i + 1))
                     .willReturn(aResponse().withStatus(409).withBody(refusal("error.msg.platform.service.query.conflict"))));
         }
     }
 
+    static String callbackUrl() {
+        return FINERACT.baseUrl() + "/callback";
+    }
+
+    static void answerCallback(int status) {
+        FINERACT.stubFor(post(urlPathEqualTo("/callback")).willReturn(aResponse().withStatus(status)));
+    }
+
     /** Fineract takes the request, and the connection ends without an answer. */
     static void loseAnswer(String method, String path) {
-        FINERACT.stubFor(request(method, urlPathMatching(API + path)).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+        FINERACT.stubFor(request(method, urlPathMatching("/\\w+" + API + path)).willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
     }
 
     static String refusal(String code) {
@@ -139,6 +169,12 @@ abstract class FineractRecording {
                 "userMessageGlobalisationCode":"validation.msg.domain.rule.violation","errors":[{"developerMessage":"Not possible: 7",
                 "defaultUserMessage":"Not possible.","userMessageGlobalisationCode":"%s","parameterName":"id","value":"7",
                 "args":[{"value":7}]}]}""".formatted(code);
+    }
+
+    static String refusalWithoutDetails(String code) {
+        return """
+                {"developerMessage":"The request was refused.","httpStatusCode":"403","defaultUserMessage":"Refused.",
+                "userMessageGlobalisationCode":"%s","errors":[]}""".formatted(code);
     }
 
     /** The variables after a refusal by Fineract. */
@@ -180,6 +216,14 @@ abstract class FineractRecording {
         }
     }
 
+    /** Runs a job that can't be done as it is: no try is left, and Fineract isn't asked. */
+    void stopsForAPerson(String jobType, Map<String, Object> job, String message) {
+        Outcome outcome = zeebe.run(jobType, job);
+        assertThat(outcome.retriesLeft()).isZero();
+        assertThat(outcome.message()).isEqualTo(message);
+        assertThat(received()).isEmpty();
+    }
+
     /** Runs a job that has to complete, and compares the workflow's variables afterwards. */
     void completes(String jobType, Map<String, Object> job, Map<String, Object> added) {
         assertVariables(job, completed(jobType, job), added);
@@ -205,8 +249,8 @@ abstract class FineractRecording {
     }
 
     /**
-     * What Fineract received, oldest first: tenant, method, path and body, with ~ for
-     * {@code /fineract-provider/api/v1}. Bodies are in the form of {@link #json}.
+     * What Fineract received, oldest first: tenant, method, path and body. {@code loan:/x} stands for
+     * {@code /fineract-provider/api/v1/x} at {@code ams.local.loan.host}. Bodies are in the form of {@link #json}.
      */
     static List<String> received() {
         return requests().stream().map(FineractRecording::describe).toList();
@@ -220,7 +264,7 @@ abstract class FineractRecording {
         String tenant = request.getHeader("Fineract-Platform-TenantId");
         String login = request.getHeader("Authorization");
         String sender = tenant == null && login == null ? "" : LOGIN.equals(login) ? tenant + " " : "wrong login ";
-        return sender + request.getMethod() + " " + request.getUrl().replace(API, "~")
+        return sender + request.getMethod() + " " + request.getUrl().replaceFirst("^/(\\w+)" + API, "$1:")
                 + (request.getBody().length == 0 ? "" : " " + request.getHeader("Content-Type") + " " + json(request.getBodyAsString()));
     }
 
