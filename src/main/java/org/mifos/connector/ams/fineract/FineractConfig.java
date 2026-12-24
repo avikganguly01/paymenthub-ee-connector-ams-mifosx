@@ -1,5 +1,6 @@
 package org.mifos.connector.ams.fineract;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.File;
 import java.io.IOException;
 import java.security.GeneralSecurityException;
@@ -12,6 +13,8 @@ import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.ssl.SSLContextBuilder;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
+import org.mifos.connector.ams.properties.MockServiceProperties;
+import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.webclient.RestClients;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,6 +26,16 @@ class FineractConfig {
     @Bean
     RestClient fineractHttp(AmsLocalProperties ams) throws GeneralSecurityException, IOException {
         return RestClients.builder(tls(ams), false).build();
+    }
+
+    /**
+     * For the account and batch paths. It has its own connections, so that they and the job workers don't wait for each
+     * other.
+     */
+    @Bean(defaultCandidate = false)
+    FineractClient fineractForPaths(TenantService tenants, AmsLocalProperties ams, MockServiceProperties stub, ObjectMapper json)
+            throws GeneralSecurityException, IOException {
+        return new FineractClient(RestClients.builder(tls(ams), false).build(), tenants, ams, stub, json);
     }
 
     /** The keystore holds our own certificate, and with server-cert-check also certificates we trust besides Java's. */

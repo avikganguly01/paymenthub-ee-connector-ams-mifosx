@@ -10,6 +10,7 @@ import java.net.URI;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.mifos.connector.ams.fineract.FineractErrors.FineractError;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
@@ -65,6 +66,9 @@ public class FineractClient {
     static {
         ADDRESSES.setEncodingMode(EncodingMode.URI_COMPONENT);
     }
+
+    /** A . or .. between slashes. */
+    private static final Pattern DOTS = Pattern.compile("(^|/)\\.\\.?(/|$)");
 
     private final RestClient http;
     private final TenantService tenants;
@@ -310,8 +314,8 @@ public class FineractClient {
     @SuppressWarnings("checkstyle:AvoidHidingCauseException") // its text holds the address
     private String send(String tenant, HttpMethod method, String host, String path, Map<String, ?> variables, String body, String key) {
         String address = StringUtils.trimTrailingCharacter(host, '/') + path;
-        if (variables.containsValue(".") || variables.containsValue("..")) {
-            // no escaping helps: these are taken out on the way, and the rest is another address
+        if (variables.values().stream().anyMatch(value -> DOTS.matcher(String.valueOf(value)).find())) {
+            // escaping isn't enough: these can be taken out on the way, and the rest is another address
             throw FineractErrors.nobodyHasThisIdentifier();
         }
         // what comes after a semicolon would be cut off

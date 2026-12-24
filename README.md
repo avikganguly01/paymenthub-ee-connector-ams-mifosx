@@ -51,7 +51,7 @@ One web server listens on two ports. Every path is on both.
 |---|---|
 | `GET /ams/accounts/{identifierType}/{identifier}/status`, `/accountname`, `/balance`, `/transactions` | reads an account in the bank named by `Platform-TenantId` |
 | `GET /ams/accounts/{identifierType}/{identifier}/statemententries` | always answers 204 |
-| `POST /batches/{batchId}?command=authorize` | checks the payer's funds for a batch. When 1000 checks are waiting it answers 503 and accepts nothing |
+| `POST /batches/{batchId}?command=authorize` | checks the payer's funds for a batch. When 1000 checks are waiting it answers 503 and accepts nothing. Accepted checks are kept in memory only, so a restart loses those that are still waiting |
 | `GET /` | answers 200 |
 | `/fineract/actuator/health` | the health check |
 | `/fineract/swagger-ui.html`, `/fineract/v3/api-docs` | the API pages |
@@ -139,6 +139,8 @@ A registration that fails can leave the identifier removed from its old account.
 ## Outgoing calls
 
 Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. All steps that move money use it. The on-us transfer sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
+
+At most 20 calls to a Fineract host run at a time for the job workers, 20 for the account and batch paths, and 20 for on-us transfers. Further calls wait. One that gets no connection within 30 seconds (on-us transfers: the read timeout) isn't sent and counts as "no answer", so a job is tried again and an account path answers as described in "Ports and paths".
 
 `send-callback` sends the callback once, with the same time limits. It ignores `http.proxyHost` and `javax.net.ssl.keyStore` too. So does the answer to a batch authorization, which waits 10 seconds for the caller.
 

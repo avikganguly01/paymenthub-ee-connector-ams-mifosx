@@ -309,10 +309,10 @@ class OnUsTransferServiceTest {
 
     @Test
     void anIdentifierIsAPathVariable_soItCantReachAnotherResource() {
-        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/..%2Fclients"))
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/a%2Fclients"))
                 .andRespond(notFound("error.msg.interop.account.not.found"));
 
-        Result result = service.transfer("redbank", new Party("MSISDN", "../clients"), PAYEE, BigDecimal.ONE, "USD", "tx-13");
+        Result result = service.transfer("redbank", new Party("MSISDN", "a/clients"), PAYEE, BigDecimal.ONE, "USD", "tx-13");
 
         assertEquals(PaymentHubError.PayerNotFound.getErrorCode(), result.errorCode());
         fineract.verify();

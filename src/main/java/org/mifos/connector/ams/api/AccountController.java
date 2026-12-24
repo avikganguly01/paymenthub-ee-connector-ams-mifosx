@@ -10,6 +10,7 @@ import org.mifos.connector.common.ams.dto.InteropAccountDTO;
 import org.mifos.connector.common.worker.TryAgainException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -30,7 +31,7 @@ class AccountController {
 
     private final FineractClient fineract;
 
-    AccountController(FineractClient fineract) {
+    AccountController(@Qualifier("fineractForPaths") FineractClient fineract) {
         this.fineract = fineract;
     }
 
@@ -75,7 +76,7 @@ class AccountController {
             // a page of a proxy doesn't mean that nobody has the identifier
             return isJson(answer) ? error(status, status >= 500 ? UNREACHABLE : nobody) : ResponseEntity.status(status).build();
         }
-        // account-mapper reads a 400 as "this account isn't valid" and a 503 as "ask again later" (PHEE-505)
+        // a caller reads a 400 as "this account isn't valid"; after a 503 the lookup is tried again (PHEE-505)
         return "status".equals(what) ? error(503, UNREACHABLE) : ResponseEntity.badRequest().build();
     }
 

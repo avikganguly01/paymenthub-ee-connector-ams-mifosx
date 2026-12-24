@@ -41,11 +41,6 @@ spring:
       WRITE_DATES_AS_TIMESTAMPS: false
 
 
-springfox:
-  documentation:
-    open-api:
-      v3:
-        path: /api-docs
 springdoc:
   api-docs:
     path: /fineract/v3/api-docs

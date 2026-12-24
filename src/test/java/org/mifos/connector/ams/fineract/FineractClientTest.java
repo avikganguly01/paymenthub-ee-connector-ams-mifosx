@@ -188,11 +188,12 @@ class FineractClientTest {
     void anIdentifierCannotLeadToAnotherAddress() {
         answer(200, "{\"accountId\":\"acc-1\"}");
 
-        client.accountId(BANK, "MSISDN", "a/../b?c;d#e%2F");
-        assertThat(client.accountId(BANK, "MSISDN", "..")).isEmpty();
-        assertThat(client.accountId(BANK, ".", "a")).isEmpty();
+        client.accountId(BANK, "MSISDN", "a..b/c.?d;e#f%2F");
+        for (String identifier : List.of(".", "..", "../../clients/7", "a/./b", "a/..")) {
+            assertThat(client.accountId(BANK, "MSISDN", identifier)).isEmpty();
+        }
 
-        assertThat(sent()).containsExactly("GET /interop/parties/MSISDN/a%2F..%2Fb%3Fc%3Bd%23e%252F");
+        assertThat(sent()).containsExactly("GET /interop/parties/MSISDN/a..b%2Fc.%3Fd%3Be%23f%252F");
     }
 
     @Test

@@ -16,12 +16,14 @@ import org.mifos.connector.common.ams.dto.InteropAccountDTO;
 import org.mifos.connector.common.webclient.RestClients;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.task.ThreadPoolTaskExecutorBuilder;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.util.StringUtils;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -58,7 +60,7 @@ class BatchAuthorizationController {
             .queueCapacity(WAITING_CHECKS).threadNamePrefix("batch-authorization-").awaitTermination(true)
             .awaitTerminationPeriod(Duration.ofSeconds(30)).build();
 
-    BatchAuthorizationController(FineractClient fineract, ObjectMapper json,
+    BatchAuthorizationController(@Qualifier("fineractForPaths") FineractClient fineract, ObjectMapper json,
             @Value("${batch-authorization.payer-identifier-type:MSISDN}") String defaultPayerIdentifierType) {
         this.fineract = fineract;
         this.json = json;
@@ -88,13 +90,13 @@ class BatchAuthorizationController {
         String amount = text(request, "amount");
         if (!"authorize".equals(command)) {
             return refused("command must be authorize");
-        } else if (isBlank(correlationId)) {
+        } else if (!StringUtils.hasText(correlationId)) {
             return refused("X-Client-Correlation-ID is required");
-        } else if (isBlank(callback)) {
+        } else if (!StringUtils.hasText(callback)) {
             return refused("X-CallbackURL is required");
-        } else if (isBlank(tenant)) {
+        } else if (!StringUtils.hasText(tenant)) {
             return refused("Platform-TenantId is required");
-        } else if (isBlank(payer) || isBlank(currency) || isBlank(amount)) {
+        } else if (!StringUtils.hasText(payer) || !StringUtils.hasText(currency) || !StringUtils.hasText(amount)) {
             return refused("payerIdentifier, currency and amount are required");
         } else if (!isAmount(amount)) {
             return refused("amount must be a non-negative decimal");
@@ -168,11 +170,7 @@ class BatchAuthorizationController {
         }
     }
 
-    private static boolean isBlank(String value) {
-        return value == null || value.isBlank();
-    }
-
     private static String firstNonBlank(String first, String second) {
-        return isBlank(first) ? second : first;
+        return StringUtils.hasText(first) ? first : second;
     }
 }
