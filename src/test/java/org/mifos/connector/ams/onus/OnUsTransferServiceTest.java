@@ -34,6 +34,7 @@ import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
 import org.mifos.connector.common.worker.CannotRetryException;
+import org.mifos.connector.common.worker.TryAgainException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -71,7 +72,11 @@ class OnUsTransferServiceTest {
         TenantProperties tenantProperties = new TenantProperties();
         tenantProperties.setTenants(List.of(redbank, greenbank));
         FineractClient client = new FineractClient(http.build(), tenants, OnUsTransferConfig.addresses(properties), null,
-                new AmsConnectorApplication().objectMapper());
+                new AmsConnectorApplication().objectMapper()) {
+
+            @Override
+            protected void pause(long millis) {}
+        };
         service = new OnUsTransferService(client, properties, tenantProperties,
                 Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC), 0);
     }
@@ -214,9 +219,9 @@ class OnUsTransferServiceTest {
         party("0423810477", "ext-3", 3, 3, 2, true);
         HttpHeaders cached = new HttpHeaders();
         cached.add("x-served-from-cache", "true");
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9"))
-                .andRespond(withStatus(HttpStatus.CONFLICT).headers(cached).contentType(MediaType.APPLICATION_JSON)
-                        .body(fineractError(FineractErrors.CONFLICT_CODE)));
+        fineract.expect(ExpectedCount.twice(), requestTo(F + "/accounttransfers"))
+                .andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9")).andRespond(withStatus(HttpStatus.CONFLICT).headers(cached)
+                        .contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
         fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#2")).andRespond(
                 withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
         fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#3"))
@@ -276,6 +281,23 @@ class OnUsTransferServiceTest {
 
         assertEquals(PaymentHubError.PayeeNotFound.getErrorCode(),
                 service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-15").errorCode());
+    }
+
+    @Test
+    void aPayeeWhoseClientIsUnclearIsTriedAgain() {
+        Map<ResponseCreator, Class<? extends Exception>> answers = Map.of(notFound("error.msg.client.id.invalid"),
+                RestClientResponseException.class, withSuccess("{}", MediaType.APPLICATION_JSON), TryAgainException.class);
+        answers.forEach((client, fault) -> {
+            setUp();
+            party("0423810475", "ext-1", 1, 1, 1, true);
+            fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0423810477"))
+                    .andRespond(withSuccess("{\"accountId\":\"ext-3\"}", MediaType.APPLICATION_JSON));
+            fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-3"))
+                    .andRespond(withSuccess("{\"id\":3,\"clientId\":3}", MediaType.APPLICATION_JSON));
+            fineract.expect(requestTo(F + "/clients/3")).andRespond(client);
+
+            assertThrows(fault, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-17"));
+        });
     }
 
     @Test

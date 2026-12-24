@@ -16,10 +16,11 @@ import static org.mifos.connector.common.mojaloop.type.TransactionRole.PAYER;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.http.Fault;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import java.math.BigDecimal;
-import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
@@ -30,7 +31,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.AmsConnectorApplication;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
@@ -63,6 +63,7 @@ class FineractClientTest {
         FINERACT.start();
     }
 
+    private final List<Long> pauses = new ArrayList<>();
     private final FineractClient client = client(true);
 
     @AfterAll
@@ -75,7 +76,7 @@ class FineractClientTest {
         FINERACT.resetAll();
     }
 
-    private static FineractClient client(boolean enabled) {
+    private FineractClient client(boolean enabled) {
         // each setting its own host, so that a request to the wrong one shows; one of them ends in a slash
         String host = FINERACT.baseUrl();
         AmsLocalProperties ams = new AmsLocalProperties("1.2", enabled, "", "", false,
@@ -95,7 +96,13 @@ class FineractClientTest {
         TenantProperties banks = new TenantProperties();
         banks.setTenants(List.of(bank));
         return new FineractClient(RestClients.builder().build(), new TenantService(banks, ams), ams, stub,
-                new AmsConnectorApplication().objectMapper());
+                new AmsConnectorApplication().objectMapper()) {
+
+            @Override
+            protected void pause(long millis) {
+                pauses.add(millis);
+            }
+        };
     }
 
     private static TransferFspRequestDTO transfer(String code, TransactionRole role) {
@@ -255,25 +262,43 @@ class FineractClientTest {
         assertThat(requests()).isEmpty();
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void afterAConflictTheNextKeyIsUsed(boolean stored) {
+    @Test
+    void afterAConflictTheNextKeyIsUsed() {
         answer(200, "{}");
-        answerStored("(code-1-PAYER|tx-1)(#2)?", 409, CONFLICT, stored);
+        answerStored("(code-1-PAYER|tx-1)(#2)?", 409, CONFLICT, false);
 
         client.transfer(BANK, PREPARE, transfer("code-1", PAYER));
         client.repayLoan(BANK, "000000012", "{}", "tx-1");
 
         assertThat(keys()).containsExactly("code-1-PAYER", "code-1-PAYER#2", "code-1-PAYER#3", "tx-1", "tx-1#2", "tx-1#3");
-        Duration pauses = Duration.between(requests().getFirst().getLoggedDate().toInstant(),
-                requests().getLast().getLoggedDate().toInstant());
-        // four times 200 ms; the clock may be a little off
-        assertThat(pauses.compareTo(Duration.ofMillis(790)) > 0).as("paused for %s", pauses).isEqualTo(!stored);
+        assertThat(pauses).containsExactly(200L, 200L, 200L, 200L);
+    }
+
+    @Test
+    void aStoredConflictIsLeftBehindOnlyIfItStays() {
+        answer(200, "{}");
+        answerStored("tx-1(#2)?", 409, CONFLICT, true);
+
+        client.repayLoan(BANK, "000000012", "{}", "tx-1");
+
+        assertThat(keys()).containsExactly("tx-1", "tx-1", "tx-1#2", "tx-1#3");
+        assertThat(pauses).containsExactly(5000L);
+    }
+
+    @Test
+    void aSuccessThatReplacesAStoredConflictIsTheAnswer() {
+        answer(200, "{\"resourceId\":55}");
+        FINERACT.stubFor(post(anyUrl()).inScenario("Fineract tries again").whenScenarioStateIs(Scenario.STARTED).willSetStateTo("booked")
+                .willReturn(aResponse().withStatus(409).withHeader("x-served-from-cache", "true").withBody(CONFLICT)));
+
+        assertThat(client.accountTransfer(BANK, Map.of(), "tx-1", 0)).isEqualTo(55);
+
+        assertThat(keys()).containsExactly("tx-1", "tx-1");
     }
 
     @Test
     void theSixthConflictEndsTheTry(CapturedOutput log) {
-        answerStored(".*", 409, CONFLICT, true);
+        answerStored(".*", 409, CONFLICT, false);
 
         triedAgain(() -> client.transfer(BANK, PREPARE, transfer("code-1", PAYER)), log);
 
@@ -289,7 +314,7 @@ class FineractClientTest {
         triedAgain(() -> client.repayLoan(BANK, "000000012", "{}", "tx-1"), log);
         triedAgain(() -> client.accountTransfer(BANK, Map.of(), "tx-1", 0), log);
 
-        assertThat(keys()).containsExactly("code-1-PAYER", "code-1-PAYER#2", "tx-1", "tx-1");
+        assertThat(keys()).containsExactly("code-1-PAYER", "code-1-PAYER", "code-1-PAYER#2", "tx-1", "tx-1");
     }
 
     /** 425: Fineract is still at work on this key, and sends our own request back. */
@@ -311,6 +336,7 @@ class FineractClientTest {
         assertThat(triedAgain(() -> client.repayLoan(BANK, PHONE, "{}", "tx-1"), log)).isInstanceOf(ResourceAccessException.class);
 
         assertThat(keys()).containsExactly("tx-1");
+        assertThat(log).contains("No answer from Fineract to POST " + FINERACT.baseUrl() + "/loan/loans/{accountNumber}/repay");
     }
 
     @Test

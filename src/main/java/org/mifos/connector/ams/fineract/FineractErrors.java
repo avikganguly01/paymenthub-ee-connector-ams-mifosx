@@ -25,7 +25,8 @@ public final class FineractErrors {
     private static final Set<String> REFUSALS = Set.of(NOBODY_HAS_THIS_IDENTIFIER, NO_SUCH_SAVINGS_ACCOUNT,
             "error.msg.interop.transaction.not.allowed", "error.msg.interop.transfer.already.committed",
             "error.msg.interop.transfer.already.on.hold", "error.msg.interop.onhold.transfer.missing",
-            "error.msg.savings.account.debit.transaction.not.allowed", "error.msg.savings.account.credit.transaction.not.allowed");
+            "error.msg.savings.account.debit.transaction.not.allowed", "error.msg.savings.account.credit.transaction.not.allowed",
+            "error.msg.accounttransfer.different.currencies");
     private static final List<String> REFUSALS_START_WITH = List.of("validation.msg.", "error.msg.currency.currencyCode");
     private static final List<String> REFUSALS_CONTAIN = List.of(TOO_LITTLE_MONEY, "not.active", "inactive", "blocked", "closed");
 

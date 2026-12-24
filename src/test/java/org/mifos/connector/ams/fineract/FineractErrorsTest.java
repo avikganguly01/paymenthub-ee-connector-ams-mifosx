@@ -31,7 +31,8 @@ class FineractErrorsTest {
             "error.msg.interop.transaction.not.allowed", "error.msg.currency.currencyCode.invalid",
             "error.msg.interop.transfer.already.committed", "error.msg.interop.transfer.already.on.hold",
             "error.msg.interop.onhold.transfer.missing", "error.msg.savings.account.debit.transaction.not.allowed",
-            "error.msg.savings.account.credit.transaction.not.allowed", "error.msg.saving.account.id.invalid" })
+            "error.msg.savings.account.credit.transaction.not.allowed", "error.msg.saving.account.id.invalid",
+            "error.msg.accounttransfer.different.currencies" })
     void aKnownCodeIsARefusalWithThreeStatusesOnly(String code) {
         for (int status : new int[] { 400, 403, 404 }) {
             assertThat(FineractErrors.isRefusal(answerWithCode(status, code))).as("%s", status).isTrue();

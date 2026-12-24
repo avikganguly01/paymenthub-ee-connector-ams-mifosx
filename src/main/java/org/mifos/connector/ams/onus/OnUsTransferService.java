@@ -28,17 +28,8 @@ import org.slf4j.LoggerFactory;
  * (office) of the bank.
  *
  * <p>
- * <b>Retries.</b> The transfer carries Fineract's {@code Idempotency-Key}. Fineract answers a repeated key from its
- * cache, failures included (checked on Fineract 1.12: a repeated 403 comes back with {@code x-served-from-cache}). So:
- * <ul>
- * <li>a lost response on a transfer that posted is answered, on retry, with the cached success: nothing posts
- * twice;</li>
- * <li>a business refusal is final, and a retry gets the same refusal;</li>
- * <li>a concurrency conflict ({@code error.msg.platform.service.query.conflict}) posted nothing, but its key would
- * replay the conflict forever. The transfer is then tried again under the next key of a fixed sequence:
- * {@code <transactionId>}, {@code <transactionId>#2}, ... A later attempt walks the same sequence: cached conflicts
- * pass quickly, and a cached success stops it, so a transfer that posted under any key is never posted again.</li>
- * </ul>
+ * <b>Retries.</b> The transfer carries Fineract's {@code Idempotency-Key}, so a repeat isn't booked twice; see
+ * {@link FineractClient}.
  *
  * <p>
  * <b>Refusals</b> (returned, never thrown, nothing posted): the payee isn't a customer, the payer has no account, the

@@ -38,7 +38,7 @@ import org.springframework.web.util.DefaultUriBuilderFactory.EncodingMode;
  *
  * <p>
  * An answer that isn't clear is always a fault, never "not found" and never a refusal. Texts of exceptions and logs
- * leave out the address and the bodies, because both can name a customer.
+ * name no customer: an address is logged with its placeholders, a body never.
  */
 @Component
 public class FineractClient {
@@ -51,6 +51,7 @@ public class FineractClient {
     /** The length of Fineract's column. */
     private static final int MAX_KEY_LENGTH = 50;
     private static final long CONFLICT_PAUSE_MS = 200;
+    private static final long STORED_ANSWER_PAUSE_MS = 5000;
 
     private static final int DEPOSIT = 1;
     private static final int WITHDRAWAL = 2;
@@ -182,12 +183,19 @@ public class FineractClient {
      * later try goes through the same keys and stops at a success.
      *
      * <p>
+     * A stored answer isn't always the last one: after a conflict Fineract runs the first request again by itself, by
+     * default after 1 and 2 seconds, and shows the conflict until that has ended. So before the first stored answer is
+     * left behind, its key is asked once more after a longer wait. That one wait covers all earlier tries.
+     *
+     * <p>
      * {@code recognised}: Fineract also knows the payment by its transfer code. Only then a server error that it has
      * stored, and rolled back, is left behind in the same way.
      */
     private String pay(String tenant, String host, String path, Map<String, ?> variables, String body, String id, boolean recognised,
             long conflictPauseMs) {
-        for (int attempt = 1;; attempt++) {
+        int attempt = 1;
+        boolean waited = false;
+        while (true) {
             try {
                 return send(tenant, HttpMethod.POST, host, path, variables, body, idempotencyKey(id, attempt));
             } catch (RestClientResponseException answer) {
@@ -195,17 +203,24 @@ public class FineractClient {
                         && "true".equalsIgnoreCase(answer.getResponseHeaders().getFirst(CACHED_HEADER));
                 boolean nextKey = FineractErrors.isConflict(FineractErrors.of(answer))
                         || (recognised && stored && answer.getStatusCode().is5xxServerError());
+                if (nextKey && stored && !waited) {
+                    waited = true;
+                    pause(STORED_ANSWER_PAUSE_MS);
+                    continue;
+                }
                 if (!nextKey || attempt == MAX_KEYS) {
                     throw refusalOrFault(answer);
                 }
                 if (!stored) {
                     pause(conflictPauseMs);
                 }
+                attempt++;
             }
         }
     }
 
-    private static void pause(long millis) {
+    /** Overridden in tests, so that they don't wait. */
+    protected void pause(long millis) {
         try {
             Thread.sleep(millis);
         } catch (InterruptedException interrupted) {
@@ -286,6 +301,7 @@ public class FineractClient {
                 throw error;
             });
         } catch (ResourceAccessException noAnswer) {
+            logger.info("No answer from Fineract to {} {}", method, address);
             throw new ResourceAccessException("No answer from Fineract", (IOException) noAnswer.getCause());
         }
     }
