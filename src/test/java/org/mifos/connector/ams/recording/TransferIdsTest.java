@@ -1,13 +1,8 @@
 package org.mifos.connector.ams.recording;
 
-import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
-import static com.github.tomakehurst.wiremock.client.WireMock.matching;
-import static com.github.tomakehurst.wiremock.client.WireMock.post;
-import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -97,33 +92,13 @@ class TransferIdsTest extends FineractRecording {
         assertThat(keys()).containsExactly("tx-1", "tx-1");
     }
 
-    @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void aConflictOnALoanGetsTheNextKey(boolean servedFromCache) {
-        answerConflict("tx-1(#[2-5])?", servedFromCache);
-
-        assertThat(completed(Step.LOAN.jobType, Step.LOAN.job("MSISDN", PHONE))).containsEntry("transferCreateFailed", false);
-
-        assertThat(keys()).containsExactly("tx-1", "tx-1#2", "tx-1#3", "tx-1#4", "tx-1#5", "tx-1#6");
-        Duration pauses = Duration.between(payments().getFirst().getLoggedDate().toInstant(),
-                payments().getLast().getLoggedDate().toInstant());
-        // five times 200 ms; the clock may be a little off
-        assertThat(pauses.compareTo(Duration.ofMillis(990)) > 0).as("paused for %s", pauses).isEqualTo(!servedFromCache);
-    }
-
     @Test
-    void today_aConflictUnderTheLastKeyOfALoanIsARefusal() {
-        answerConflict(".*", true);
+    void aLoanWithAConflictUnderEveryKeyIsTriedAgain() {
+        answer("POST", MONEY, 409, refusal("error.msg.platform.service.query.conflict"));
 
-        assertThat(completed(Step.LOAN.jobType, Step.LOAN.job("MSISDN", PHONE))).containsEntry("transferCreateFailed", true)
-                .containsEntry("errorCode", "error.msg.platform.service.query.conflict");
+        isTriedAgain(Step.LOAN.jobType, Step.LOAN.job("MSISDN", PHONE), "HTTP 409");
+
         assertThat(keys()).hasSize(20);
-    }
-
-    private static void answerConflict(String keys, boolean servedFromCache) {
-        FINERACT.stubFor(post(urlPathMatching(".*" + MONEY)).withHeader("Idempotency-Key", matching(keys))
-                .willReturn(aResponse().withStatus(409).withHeader("x-served-from-cache", String.valueOf(servedFromCache))
-                        .withBody(refusal("error.msg.platform.service.query.conflict"))));
     }
 
     @ParameterizedTest

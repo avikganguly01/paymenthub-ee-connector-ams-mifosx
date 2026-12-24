@@ -2,7 +2,6 @@ package org.mifos.connector.ams.zeebe;
 
 import static org.mifos.connector.ams.camel.config.CamelProperties.QUOTE_AMOUNT_TYPE;
 import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSACTION_ROLE;
-import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSFER_ACTION;
 import static org.mifos.connector.ams.camel.config.CamelProperties.X_CALLBACKURL;
 import static org.mifos.connector.ams.camel.config.CamelProperties.ZEEBE_JOB_KEY;
 import static org.mifos.connector.ams.zeebe.ZeebeUtil.zeebeVariablesToCamelProperties;
@@ -12,10 +11,8 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_HOLDING_INSTI
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_IDENTIFIER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_NUMBER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACTION_FAILURE_MAP;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.BOOK_TRANSACTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CALLBACK_SUCCESS;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CHANNEL_REQUEST;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.FINERACT_RESPONSE_BODY;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.INTEROP_REGISTRATION_FAILED;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.LOCAL_QUOTE_FAILED;
@@ -27,7 +24,6 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.QUOTE_FAILED;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.QUOTE_SWITCH_REQUEST;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TENANT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSACTION_ID;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSFER_CODE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.CREATE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.PREPARE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.RELEASE;
@@ -36,23 +32,21 @@ import static org.mifos.connector.common.worker.StepHandler.moneyStep;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.zeebe.client.ZeebeClient;
 import io.camunda.zeebe.client.api.response.ActivatedJob;
-import io.camunda.zeebe.client.api.worker.JobClient;
 import jakarta.annotation.PostConstruct;
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.support.DefaultExchange;
 import org.json.JSONObject;
-import org.mifos.connector.ams.interop.PayeeTransferCode;
 import org.mifos.connector.ams.onus.OnUsTransferJob;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
+import org.mifos.connector.ams.transfer.PayeeFunds;
 import org.mifos.connector.ams.transfer.PayerFunds;
 import org.mifos.connector.ams.transfer.TransferResult;
 import org.mifos.connector.common.ams.dto.QuoteFspResponseDTO;
@@ -129,6 +123,9 @@ public class ZeebeeWorkers {
     private PayerFunds payerFunds;
 
     @Autowired
+    private PayeeFunds payeeFunds;
+
+    @Autowired
     private TransferResult transferResult;
 
     @Value("#{'${dfspids}'.split(',')}")
@@ -155,6 +152,10 @@ public class ZeebeeWorkers {
 
             for (String dfspid : dfspids) {
                 logger.info("DFSPID {}", dfspid);
+                openTransfer(WORKER_PAYEE_COMMIT_TRANSFER + dfspid, CREATE, payeeFunds::commit);
+                openMoneyStep(WORKER_PAYEE_DEPOSIT_TRANSFER + dfspid, CREATE, payeeFunds::deposit);
+                openMoneyStep(WORKER_PAYEE_LOAN_TRANSFER + dfspid, CREATE, payeeFunds::repayLoan);
+
                 logger.info("## generating " + WORKER_PAYER_LOCAL_QUOTE + "{} worker", dfspid);
                 zeebeClient.newWorker().jobType(WORKER_PAYER_LOCAL_QUOTE + dfspid).handler((client, job) -> {
                     logWorkerDetails(job);
@@ -213,48 +214,6 @@ public class ZeebeeWorkers {
                         zeebeClient.newCompleteCommand(job.getKey()).variables(variables).send();
                     }
                 }).name(WORKER_PAYEE_QUOTE + dfspid).maxJobsActive(workerMaxJobs).open();
-
-                logger.info("## generating " + WORKER_PAYEE_COMMIT_TRANSFER + "{} worker", dfspid);
-                zeebeClient.newWorker().jobType(WORKER_PAYEE_COMMIT_TRANSFER + dfspid).handler((client, job) -> {
-                    logWorkerDetails(job);
-                    if (amsLocalProperties.enabled()) {
-                        Exchange exchange = new DefaultExchange(camelContext);
-                        Map<String, Object> variables = job.getVariablesAsMap();
-                        zeebeVariablesToCamelProperties(variables, exchange, BOOK_TRANSACTION_ID, TRANSACTION_ID, TENANT_ID,
-                                EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE);
-                        if (!setPayeeTransferCode(client, job, exchange)) {
-                            return;
-                        }
-                        exchange.setProperty(TRANSFER_ACTION, CREATE.name());
-                        exchange.setProperty(ZEEBE_JOB_KEY, job.getKey());
-
-                        // setting party related variables as exchange property
-                        QuoteSwitchRequestDTO quoteRequest = objectMapper.readValue((String) variables.get(QUOTE_SWITCH_REQUEST),
-                                QuoteSwitchRequestDTO.class);
-                        exchange.setProperty(PARTY_ID, quoteRequest.getPayee().getPartyIdInfo().getPartyIdentifier());
-                        exchange.setProperty(PARTY_ID_TYPE, quoteRequest.getPayee().getPartyIdInfo().getPartyIdType());
-
-                        FspMoneyData amountData = zeebeUtil.zeebeVariable(exchange, "amount", FspMoneyData.class);
-                        MoneyData amount = new MoneyData(amountData.getAmount(), amountData.getCurrency());
-
-                        TransactionChannelRequestDTO transactionRequest = new TransactionChannelRequestDTO();
-                        TransactionType transactionType = new TransactionType();
-                        transactionType.setInitiator(TransactionRole.PAYEE);
-                        transactionType.setInitiatorType(InitiatorType.CONSUMER);
-                        transactionType.setScenario(Scenario.DEPOSIT);
-                        transactionRequest.setTransactionType(transactionType);
-                        transactionRequest.setAmount(amount);
-                        exchange.setProperty(CHANNEL_REQUEST, objectMapper.writeValueAsString(transactionRequest));
-                        exchange.setProperty(TRANSACTION_ROLE, TransactionRole.PAYEE.name());
-
-                        logger.info("####### transaction request {}", objectMapper.writeValueAsString(transactionRequest));
-                        producerTemplate.send("direct:send-transfers", exchange);
-                    } else {
-                        Map<String, Object> variables = new HashMap<>();
-                        variables.put("transferCreateFailed", false);
-                        zeebeClient.newCompleteCommand(job.getKey()).variables(variables).send();
-                    }
-                }).name(WORKER_PAYEE_COMMIT_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
 
                 logger.info("## generating " + WORKER_PARTY_LOOKUP_LOCAL + "{} worker", dfspid);
                 zeebeClient.newWorker().jobType(WORKER_PARTY_LOOKUP_LOCAL + dfspid).handler((client, job) -> {
@@ -335,96 +294,12 @@ public class ZeebeeWorkers {
                     }
                 }).name(WORKER_INTEROP_PARTY_REGISTRATION + dfspid).maxJobsActive(workerMaxJobs).open();
 
-                logger.info("## generating " + WORKER_PAYEE_DEPOSIT_TRANSFER + "{} worker", dfspid);
-                zeebeClient.newWorker().jobType(WORKER_PAYEE_DEPOSIT_TRANSFER + dfspid).handler((client, job) -> {
-                    logWorkerDetails(job);
-                    Map<String, Object> existingVariables = job.getVariablesAsMap();
-                    logger.info("Exisiting variables {}", existingVariables);
-
-                    String tenantId = (String) existingVariables.get(TENANT_ID);
-
-                    Exchange ex = new DefaultExchange(camelContext);
-                    Map<String, Object> variables = job.getVariablesAsMap();
-                    zeebeVariablesToCamelProperties(variables, ex, TRANSACTION_ID, TENANT_ID, EXTERNAL_ACCOUNT_ID, CHANNEL_REQUEST);
-                    if (!setPayeeTransferCode(client, job, ex)) {
-                        return;
-                    }
-                    ex.setProperty(TRANSFER_ACTION, CREATE.name());
-                    ex.setProperty("payeeTenantId", existingVariables.get("payeeTenantId"));
-                    ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
-
-                    TransactionChannelRequestDTO transactionRequest = objectMapper.readValue((String) variables.get(CHANNEL_REQUEST),
-                            TransactionChannelRequestDTO.class);
-                    TransactionType transactionType = new TransactionType();
-                    transactionType.setInitiator(TransactionRole.PAYEE);
-                    transactionType.setInitiatorType(InitiatorType.CONSUMER);
-                    transactionType.setScenario(Scenario.DEPOSIT);
-                    transactionRequest.setTransactionType(transactionType);
-                    variables.put("initiator", transactionType.getInitiator().name());
-                    variables.put("initiatorType", transactionType.getInitiatorType().name());
-                    variables.put("scenario", transactionType.getScenario().name());
-                    variables.put("amount", new FspMoneyData(transactionRequest.getAmount().getAmountDecimal(),
-                            transactionRequest.getAmount().getCurrency()));
-                    variables.put("processType", "api");
-
-                    String partyIdType = transactionRequest.getPayee().getPartyIdInfo().getPartyIdType().name();
-                    String partyId = transactionRequest.getPayee().getPartyIdInfo().getPartyIdentifier();
-                    ex.setProperty(PARTY_ID_TYPE, partyIdType);
-                    ex.setProperty(PARTY_ID, partyId);
-                    logger.info("PartyIdType: {}, PartyId: {}", partyIdType, partyId);
-
-                    ex.setProperty(CHANNEL_REQUEST, objectMapper.writeValueAsString(transactionRequest));
-                    ex.setProperty(TRANSACTION_ROLE, TransactionRole.PAYEE.name());
-                    producerTemplate.send("direct:send-transfers", ex);
-                    // the route completes the job (transfersResponseProcessor) with the real transferCreateFailed
-                    failJobIfRouteFailed(client, job, ex);
-                }).name(WORKER_PAYEE_DEPOSIT_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
-
                 if (onUsTransferJob != null) {
                     logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
                     // no variables for a refusal: the transfer returns them itself
                     zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler(moneyStep(onUsTransferJob::run, null))
                             .name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
                 }
-
-                logger.info("## generating {}" + "{} worker", WORKER_PAYEE_LOAN_TRANSFER, dfspid);
-                zeebeClient.newWorker().jobType(WORKER_PAYEE_LOAN_TRANSFER + dfspid).handler((client, job) -> {
-                    logWorkerDetails(job);
-                    Map<String, Object> existingVariables = job.getVariablesAsMap();
-                    logger.debug("Exisiting variables {}", existingVariables);
-                    Object transactionId = existingVariables.get(TRANSACTION_ID);
-                    if (transactionId == null || String.valueOf(transactionId).isBlank()) {
-                        // the key for Fineract; all repayments with a blank one would share one stored answer
-                        logger.error("Job {} ({}) has no transactionId variable", job.getKey(), job.getType());
-                        client.newFailCommand(job.getKey()).retries(0).errorMessage("Missing job variable transactionId").send();
-                        return;
-                    }
-
-                    String accountHoldingInstitutionId = (String) existingVariables.get(ACCOUNT_HOLDING_INSTITUTION_ID);
-                    Exchange ex = new DefaultExchange(camelContext);
-                    Map<String, Object> variables = job.getVariablesAsMap();
-                    zeebeVariablesToCamelProperties(variables, ex, TRANSACTION_ID, ACCOUNT_HOLDING_INSTITUTION_ID, CHANNEL_REQUEST);
-                    // the account-holding institution is the tenant the loan repayment is booked in
-                    ex.setProperty(TENANT_ID, accountHoldingInstitutionId);
-
-                    ex.setProperty(TRANSFER_ACTION, CREATE.name());
-                    ex.setProperty("payeeTenantId", existingVariables.get("payeeTenantId"));
-                    ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
-
-                    TransactionChannelRequestDTO transactionRequest = objectMapper.readValue((String) variables.get(CHANNEL_REQUEST),
-                            TransactionChannelRequestDTO.class);
-
-                    ZeebeUtil.setZeebeVariablesLoanWorker(variables, transactionRequest);
-
-                    String partyIdType = transactionRequest.getPayee().getPartyIdInfo().getPartyIdType().name();
-                    String partyId = transactionRequest.getPayee().getPartyIdInfo().getPartyIdentifier();
-
-                    zeebeUtil.setExchangePropertyLoan(ex, partyId, partyIdType, transactionRequest, existingVariables);
-
-                    producerTemplate.send("direct:send-transfers-loan", ex);
-                    // the route completes the job with the real transferCreateFailed
-                    failJobIfRouteFailed(client, job, ex);
-                }).name(WORKER_PAYEE_LOAN_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
 
                 logger.info("## generating " + WORKER_ACCOUNT_IDENTIFIER + "{} worker", dfspid);
                 zeebeClient.newWorker().jobType(WORKER_ACCOUNT_IDENTIFIER + dfspid).handler((client, job) -> {
@@ -476,43 +351,16 @@ public class ZeebeeWorkers {
         }
     }
 
-    /** A money step in Fineract. Without Fineract (ams.local.enabled=false) it is done at once. */
+    /** A money step that is done at once without Fineract (ams.local.enabled=false). */
     private void openTransfer(String jobType, TransferActionType action, Step transfer) {
-        Step step = amsLocalProperties.enabled() ? transfer : variables -> Map.of(ACTION_FAILURE_MAP.get(action.name()), false);
+        openMoneyStep(jobType, action,
+                amsLocalProperties.enabled() ? transfer : variables -> Map.of(ACTION_FAILURE_MAP.get(action.name()), false));
+    }
+
+    /** A money step in Fineract, or without it in the stub. */
+    private void openMoneyStep(String jobType, TransferActionType action, Step step) {
         zeebeClient.newWorker().jobType(jobType).handler(moneyStep(step, variables -> transferResult.failed(variables, action)))
                 .name(jobType).maxJobsActive(workerMaxJobs).open();
-    }
-
-    /**
-     * The same transfer code on every attempt, so Fineract refuses a second posting (PHEE-565). Without one, a random
-     * code per attempt could credit the payee twice: an incident is raised instead, and the result is false.
-     */
-    private boolean setPayeeTransferCode(JobClient client, ActivatedJob job, Exchange exchange) {
-        Optional<String> transferCode = PayeeTransferCode.of(job.getVariablesAsMap(), objectMapper);
-        if (transferCode.isEmpty()) {
-            logger.error("Job {} ({}) has neither a transferId in {} nor a transactionId", job.getKey(), job.getType(),
-                    PayeeTransferCode.SWITCH_TRANSFER_REQUEST);
-            client.newFailCommand(job.getKey()).retries(0).errorMessage(
-                    "No transfer code: " + PayeeTransferCode.SWITCH_TRANSFER_REQUEST + " has no transferId, or transactionId is missing")
-                    .send();
-            return false;
-        }
-        exchange.setProperty(TRANSFER_CODE, transferCode.get());
-        return true;
-    }
-
-    /**
-     * producerTemplate.send does not throw: if the route failed before completing the job, the exception is on the
-     * exchange. Fail the job with that message so Zeebe retries it (and raises a readable incident when retries run
-     * out) instead of waiting for the job timeout.
-     */
-    private void failJobIfRouteFailed(JobClient client, ActivatedJob job, Exchange ex) {
-        Exception exception = ex.getException();
-        if (exception != null) {
-            logger.error("Route failed for job {} ({})", job.getKey(), job.getType(), exception);
-            client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0))
-                    .errorMessage(String.valueOf(exception.getMessage())).send();
-        }
     }
 
     private void logWorkerDetails(ActivatedJob job) {

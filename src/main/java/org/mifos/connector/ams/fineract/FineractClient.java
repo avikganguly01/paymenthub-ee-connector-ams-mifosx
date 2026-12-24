@@ -102,10 +102,19 @@ public class FineractClient {
     }
 
     /** {@code body} is JSON. Returns Fineract's answer as sent. */
+    @SuppressWarnings("checkstyle:AvoidHidingCauseException") // its text would be the incident's
     public String repayLoan(String tenant, String accountNumber, String body, String transactionId) {
         String host = ams.enabled() ? ams.loan().host() : stub.loan().host();
         String path = ams.enabled() ? ams.loan().repaymentPath() : stub.loan().repaymentPath();
-        return pay(tenant, host, path, Map.of("accountNumber", accountNumber), body, required(transactionId), false, CONFLICT_PAUSE_MS);
+        try {
+            return pay(tenant, host, path, Map.of("accountNumber", accountNumber), body, required(transactionId), false, CONFLICT_PAUSE_MS);
+        } catch (RestClientResponseException answer) {
+            if (FineractErrors.isNoOpenLoan(FineractErrors.of(answer))) {
+                throw new TryAgainException("The loan is closed or unknown. An earlier try may have paid it off: "
+                        + "look for the repayment in Fineract before you fail this payment.");
+            }
+            throw answer;
+        }
     }
 
     /** Moves money between two savings accounts. Returns the transfer's ID in Fineract, null if the answer has none. */

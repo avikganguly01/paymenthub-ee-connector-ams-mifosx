@@ -17,6 +17,7 @@ public final class FineractErrors {
 
     private static final String NOBODY_HAS_THIS_IDENTIFIER = "error.msg.interop.account.not.found";
     private static final String NO_SUCH_SAVINGS_ACCOUNT = "error.msg.saving.account.id.invalid";
+    private static final String NO_OPEN_LOAN = "error.msg.loan.account.id.invalid";
     private static final String TOO_LITTLE_MONEY = "insufficient.account.balance";
     private static final String NO_SUCH_HOLD = "error.msg.interop.onhold.transfer.missing";
     /** Fineract swaps the two: a repeated hold gets "committed", a repeated booking "on hold". */
@@ -28,7 +29,11 @@ public final class FineractErrors {
     private static final Set<Integer> REFUSAL_STATUSES = Set.of(400, 403, 404);
     private static final Set<String> REFUSALS = Set.of(NOBODY_HAS_THIS_IDENTIFIER, NO_SUCH_SAVINGS_ACCOUNT, NO_SUCH_HOLD,
             "error.msg.interop.transaction.not.allowed", "error.msg.savings.account.debit.transaction.not.allowed",
-            "error.msg.savings.account.credit.transaction.not.allowed", "error.msg.accounttransfer.different.currencies");
+            "error.msg.savings.account.credit.transaction.not.allowed", "error.msg.accounttransfer.different.currencies",
+            "error.msg.loan.must.be.active.fully.paid.or.overpaid", "error.msg.loan.application.repayment.date.on.holiday",
+            "error.msg.loan.application.repayment.date.on.non.working.day", "error.msg.loan.transaction.cannot.be.a.future.date",
+            "error.msg.loan.transaction.cannot.be.before.disbursement.date",
+            "error.msg.loan.repayment.or.waiver.cannot.be.made.before.last.transaction.date");
     private static final List<String> REFUSALS_START_WITH = List.of("validation.msg.", "error.msg.currency.currencyCode");
     private static final List<String> REFUSALS_CONTAIN = List.of(TOO_LITTLE_MONEY, "not.active", "inactive", "blocked", "closed");
 
@@ -71,6 +76,11 @@ public final class FineractErrors {
     /** Fineract itself says so. A 404 without its code can come from a proxy. */
     static boolean isNotFound(FineractError error) {
         return error.status() == 404 && (NOBODY_HAS_THIS_IDENTIFIER.equals(error.code()) || NO_SUCH_SAVINGS_ACCOUNT.equals(error.code()));
+    }
+
+    /** Fineract looks for the loan before the key, so an earlier try of ours may have paid it off. */
+    static boolean isNoOpenLoan(FineractError error) {
+        return NO_OPEN_LOAN.equals(error.code());
     }
 
     /** Fineract has this hold or booking already. A hold counts also after its release. */

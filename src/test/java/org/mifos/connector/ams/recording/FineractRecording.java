@@ -1,6 +1,8 @@
 package org.mifos.connector.ams.recording;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.request;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
@@ -12,6 +14,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.stubbing.ServeEvent;
@@ -19,6 +22,7 @@ import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.camunda.zeebe.client.ZeebeClient;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +61,7 @@ abstract class FineractRecording {
     static final String GATEWAY_ERROR = "<html>Bad Gateway</html>";
 
     static final String PARTIES = "/interoperation/parties/.*";
+    static final String NO_ANSWER = "No answer: NoHttpResponseException";
 
     private static final String API = "/fineract-provider/api/v1";
     /** mifos:password, from application-bb.yml. */
@@ -150,6 +155,11 @@ abstract class FineractRecording {
         }
     }
 
+    /** The answer to a payment with this Idempotency-Key; under any other key the answer given before counts. */
+    static void answerKey(String key, ResponseDefinitionBuilder answer) {
+        FINERACT.stubFor(post(anyUrl()).withHeader("Idempotency-Key", equalTo(key)).willReturn(answer));
+    }
+
     static String callbackUrl() {
         return FINERACT.baseUrl() + "/callback";
     }
@@ -222,6 +232,11 @@ abstract class FineractRecording {
         assertThat(outcome.retriesLeft()).isZero();
         assertThat(outcome.message()).isEqualTo(message);
         assertThat(received()).isEmpty();
+    }
+
+    /** Runs a job whose outcome is unclear: Zeebe has to run it again, and the payment isn't reported as failed. */
+    void isTriedAgain(String jobType, Map<String, Object> job, String message) {
+        assertThat(zeebe.run(jobType, job)).isEqualTo(new Outcome(null, 2, Duration.ofSeconds(10), message));
     }
 
     /** Runs a job that has to complete, and compares the workflow's variables afterwards. */

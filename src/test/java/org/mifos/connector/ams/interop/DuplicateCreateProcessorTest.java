@@ -13,6 +13,7 @@ import org.json.JSONObject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mifos.connector.ams.transfer.PayeeTransferCode;
 
 /**
  * PHEE-565: with a stable transfer code, Fineract refuses a retried CREATE as a duplicate. The posting it refers to is

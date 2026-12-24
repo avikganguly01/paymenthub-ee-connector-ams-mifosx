@@ -1,4 +1,4 @@
-package org.mifos.connector.ams.interop;
+package org.mifos.connector.ams.transfer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 

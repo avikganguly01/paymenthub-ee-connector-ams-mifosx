@@ -2,18 +2,16 @@ package org.mifos.connector.ams.recording;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mifos.connector.common.worker.WorkerHarness.Outcome;
 
 class MoneyStepsTest extends FineractRecording {
 
@@ -122,8 +120,8 @@ class MoneyStepsTest extends FineractRecording {
         return "greenbank GET interop:/interoperation/parties/" + party;
     }
 
-    private Outcome run(Step step) {
-        return zeebe.run(step.jobType, step.job("MSISDN", PHONE));
+    private void run(Step step) {
+        zeebe.run(step.jobType, step.job("MSISDN", PHONE));
     }
 
     private Map<String, Object> completed(Step step) {
@@ -132,10 +130,6 @@ class MoneyStepsTest extends FineractRecording {
 
     private static List<String> transfersSent() {
         return received().stream().filter(sent -> sent.contains(" POST ")).toList();
-    }
-
-    private static List<String> keysSent() {
-        return requests().stream().map(request -> request.getHeader("Idempotency-Key")).toList();
     }
 
     @ParameterizedTest
@@ -150,12 +144,7 @@ class MoneyStepsTest extends FineractRecording {
         String request = step.request(step.code);
         assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
         assertThat(received()).isEqualTo(step == Step.LOAN ? List.of(request) : List.of(lookup("MSISDN/" + PHONE), request));
-        String key = switch (step) {
-            case LOAN -> "tx-1";
-            case COMMIT, DEPOSIT -> null;
-            default -> step.code + "-" + step.role;
-        };
-        assertThat(keysSent().getLast()).isEqualTo(key);
+        assertThat(requests().getLast().getHeader("Idempotency-Key")).isEqualTo(step == Step.LOAN ? "tx-1" : step.code + "-" + step.role);
     }
 
     @ParameterizedTest
@@ -182,20 +171,17 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(received()).containsExactly(lookup("MSISDN/" + PHONE), step.request(step.code).replace("acc-1", QUOTES_ACCOUNT));
     }
 
-    /**
-     * Only the code is compared: the payee's steps send the transfer without an account today, and report its refusal.
-     */
     @ParameterizedTest
     @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "LOAN")
     void withoutAnyAccountTheStepIsRefused(Step step) {
         answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
-        answer("POST", TRANSFERS, 400, refusal("validation.msg.interoperation.transfer.accountId.cannot.be.blank"));
         Map<String, Object> job = step.job("MSISDN", PHONE);
         job.remove("externalAccountId");
 
         Map<String, Object> completed = completed(step.jobType, job);
 
         assertThat(completed).containsEntry("errorCode", "PayerNotFound").containsEntry(step.failureFlag, true);
+        assertThat(transfersSent()).isEmpty();
     }
 
     @ParameterizedTest
@@ -220,7 +206,7 @@ class MoneyStepsTest extends FineractRecording {
     }
 
     @ParameterizedTest
-    @EnumSource
+    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "LOAN")
     void aTransferRefusedWithA404IsARefusal(Step step) {
         answer("acc-1");
         answer("POST", BOTH, 404, refusalWithoutDetails("error.msg.interop.account.not.found"));
@@ -260,12 +246,6 @@ class MoneyStepsTest extends FineractRecording {
 
         assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
         assertThat(transfersSent()).hasSize(4).containsOnly(step.request(step.code));
-        if (step == Step.COMMIT || step == Step.DEPOSIT) { // the others' pauses are in FineractClientTest
-            // at least 200, 400 and 600 ms; the clock may be a little off
-            List<LoggedRequest> requests = requests();
-            assertThat(Duration.between(requests.get(1).getLoggedDate().toInstant(), requests.getLast().getLoggedDate().toInstant()))
-                    .isGreaterThan(Duration.ofMillis(1190));
-        }
     }
 
     /** Some HTTP clients repeat a request by themselves after these answers, and that can pay twice. */
@@ -345,102 +325,63 @@ class MoneyStepsTest extends FineractRecording {
         stopsForAPerson(Step.COMMIT.jobType, job, "No transfer code: switchTransferRequest has no transferId, or transactionId is missing");
     }
 
-    // What later pull requests change on purpose, and what looks like a bug
-
-    /** The workflow then takes its default path, as if the money had moved. */
     @ParameterizedTest
-    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
-    void today_anUnknownBankSetsNoFailureFlag(Step step) {
+    @EnumSource
+    void anUnclearAnswerIsTriedAgain(Step step) {
         Map<String, Object> job = step.job("MSISDN", PHONE);
-        job.put(step == Step.LOAN ? "accountHoldingInstitutionId" : "tenantId", "nobank");
-
-        completes(step.jobType, job, step == Step.LOAN ? noCode() : unknownBank());
-        assertThat(received()).isEmpty();
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 400, 409 })
-    void today_anUnknownCodeIsARefusal(int status) {
-        for (Step step : List.of(Step.COMMIT, Step.DEPOSIT, Step.LOAN)) {
-            answer("acc-1");
+        answer("acc-1");
+        for (int status : List.of(400, 409, 425)) {
             answer("POST", BOTH, status, refusal("error.msg.something.else"));
-
-            assertThat(completed(step)).containsEntry("errorCode", "error.msg.something.else")
-                    .containsEntry("errorInformation", "Not possible.").containsEntry("isErrorHandled", true);
+            isTriedAgain(step.jobType, job, "HTTP " + status);
         }
-        assertThat(transfersSent()).hasSize(3);
-    }
-
-    @Test
-    void today_aFourthConflictIsARefusal() {
-        answer("acc-1");
-        answerConflictFirst(5, TRANSFERS);
-
-        assertThat(completed(Step.COMMIT)).containsEntry("errorCode", "error.msg.platform.service.query.conflict")
-                .containsEntry("transferCreateFailed", true);
-        assertThat(transfersSent()).hasSize(4);
-    }
-
-    /** Fineract may have moved the money before it failed. */
-    @ParameterizedTest
-    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
-    void today_aServerErrorInJsonIsARefusalWithoutACode(Step step) {
-        answer("acc-1");
         answer("POST", BOTH, 500, SERVER_ERROR);
-
-        Map<String, Object> completed = completed(step);
-
-        assertThat(completed).containsEntry("errorCode", null).containsEntry("errorInformation", null).containsEntry("isErrorHandled", true)
-                .containsEntry(step.failureFlag, true);
+        isTriedAgain(step.jobType, job, "HTTP 500");
+        answer("POST", BOTH, 502, GATEWAY_ERROR);
+        isTriedAgain(step.jobType, job, "HTTP 502");
+        loseAnswer("POST", BOTH);
+        isTriedAgain(step.jobType, job, NO_ANSWER);
     }
 
     @ParameterizedTest
-    @EnumSource(names = { "COMMIT", "DEPOSIT" })
-    void today_aTransferIsSentAfterAnUnclearLookup(Step step) {
-        answer("POST", TRANSFERS, 200, ANSWER);
-        Map<String, Object> job = step.job("MSISDN", PHONE);
+    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "LOAN")
+    void noTransferIsSentAfterAnUnclearLookup(Step step) {
         for (int status : List.of(404, 500)) {
             answer("GET", PARTIES, status, SERVER_ERROR);
-            completed(step.jobType, job);
-            assertThat(received().getLast()).isEqualTo(step.request(step.code).replace("acc-1", QUOTES_ACCOUNT));
+            isTriedAgain(step.jobType, step.job("MSISDN", PHONE), "HTTP " + status);
         }
-
-        job.remove("externalAccountId");
-        completed(step.jobType, job);
-        assertThat(transfersSent()).hasSize(3).last().asString().doesNotContain("accountId");
+        assertThat(received()).hasSize(2).noneMatch(request -> request.contains("POST"));
     }
 
     @ParameterizedTest
-    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
-    void today_aServerErrorThatIsNotJson(Step step) {
-        answer("acc-1");
-        answer("POST", BOTH, 502, GATEWAY_ERROR);
-        assertUnreadable(step, run(step));
+    @EnumSource
+    void fineractDownStopsForAPerson(Step step) {
+        List<Integer> triesLeft = whileFineractIsDown(
+                () -> Stream.of(3, 2, 1).map(tries -> zeebe.run(step.jobType, step.job("MSISDN", PHONE), tries, 1).retriesLeft()).toList());
 
-        if (step != Step.LOAN) {
-            answer("GET", PARTIES, 502, GATEWAY_ERROR);
-            assertUnreadable(step, run(step));
-        }
-    }
-
-    /** Two steps are tried again at once; the others say nothing, so Zeebe waits until the job times out. */
-    private static void assertUnreadable(Step step, Outcome outcome) {
-        if (step == Step.DEPOSIT || step == Step.LOAN) {
-            assertThat(outcome).isEqualTo(new Outcome(null, 2, Duration.ZERO, outcome.message()));
-            assertThat(outcome.message()).startsWith("Unexpected character ('<' (code 60))");
-        } else {
-            assertThat(outcome).isEqualTo(TOLD_NOTHING);
-        }
+        assertThat(triesLeft).containsExactly(2, 1, 0);
     }
 
     @ParameterizedTest
-    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
-    void today_noAnswerIsNotReported(Step step) {
-        assertThat(runWhileFineractIsDown(step.jobType, step.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+    @EnumSource
+    void anUnknownBankIsRefused(Step step) {
+        Map<String, Object> job = step.job("MSISDN", PHONE);
+        job.put(step == Step.LOAN ? "accountHoldingInstitutionId" : "tenantId", "nobank");
+        Map<String, Object> added = new HashMap<>(unknownBank());
+        added.put("transferCreateFailed", true);
+        added.put(step.failureFlag, true);
 
+        completes(step.jobType, job, added);
+    }
+
+    /** The money has moved. */
+    @ParameterizedTest
+    @EnumSource
+    void anAnswerWithoutATransferCodeIsDone(Step step) {
         answer("acc-1");
-        loseAnswer("POST", BOTH);
-        assertThat(run(step)).isEqualTo(TOLD_NOTHING);
+        for (String body : List.of("{}", "")) {
+            answer("POST", BOTH, 200, body);
+            completes(step.jobType, step.job("MSISDN", PHONE), step.done(step.code, body, step.code));
+        }
     }
 
     @Test

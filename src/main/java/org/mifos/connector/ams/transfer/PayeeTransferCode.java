@@ -1,4 +1,4 @@
-package org.mifos.connector.ams.interop;
+package org.mifos.connector.ams.transfer;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
