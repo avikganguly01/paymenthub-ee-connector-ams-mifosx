@@ -53,13 +53,14 @@ Zeebe runs a step again when it gets no clear answer. The repeat carries the sam
 | on-us transfer, loan repayment | `transactionId` |
 | hold, booking, release and deposit through `FineractClient` | `<transferCode>-<role>`, for example `<transferCode>-PAYER` |
 
-The steps `block-funds`, `book-funds`, `release-block` and `payee-deposit-transfer` don't use `FineractClient` yet and send no key. For them Fineract only checks the transfer code.
+The steps `payee-commit-transfer` and `payee-deposit-transfer` don't use `FineractClient` yet and send no key. For them Fineract only checks the transfer code.
 
-Fineract stores failures under their key too. After a conflict with another posting, the connector goes on with `<key>#2` and so on, up to `<key>#6`. For a hold, booking, release or deposit it does the same after a stored server error. `FineractClient` first waits 5 seconds and asks for a stored failure once more, because Fineract may still be running the request again.
+Fineract stores failures under their key too. After a conflict with another posting, the connector goes on with `<key>#2` and so on, up to `<key>#6`. For a hold, booking, release or deposit it does the same after any other stored failure, so a workflow that runs a refused booking or release again makes a new attempt. Only "already held" and "already booked" stay the answer. Before `FineractClient` leaves a stored failure behind in this way, it waits 5 seconds and asks for it once more, because Fineract may still be running the request again. It does so once per call.
 
 Before you restart a step that stopped:
 - **On-us transfer:** first look in the payer's account for `Payment Hub on-us payment <transactionId>`. The step looks at the bank as it is now before it asks Fineract with the key. If the payee's identifier or account was removed or closed after a try whose answer was lost, the payment is refused or sent through the switch although it was paid.
-- **No answer, HTTP 502 or 503:** a restart sends the same key or transfer code, so nothing is booked twice.
+- **No answer, HTTP 502 or 503:** a restart sends the same key or transfer code, so nothing is booked twice, apart from the on-us case above.
+- **"Fineract already has a hold for this payment"** (`block-funds`): the money is probably held, and a restart gets the same answer. If the payer's account in Fineract has the hold, release it there. Then send the payment again as a new one.
 - **HTTP 500 or 409 that comes back after a restart:** Fineract has probably stored it, and then it won't change. Check in Fineract that nothing was booked, and then send the payment again as a new one.
 - **HTTP 404 on a loan repayment:** Fineract looks for open loans only, so the first try may have paid the loan off. Check the loan before you take its number for a wrong one.
 - **HTTP 425:** Fineract is still working on the first request, so a later restart gets the result. If it never stops answering 425, Fineract ended before it could store the result, and the money may have moved. Check there.
@@ -67,7 +68,7 @@ Before you restart a step that stopped:
 
 ## Outgoing calls
 
-Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. For now only the on-us transfer uses it. It sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
+Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. So far the on-us transfer and the steps `block-funds`, `book-funds` and `release-block` use it. The on-us transfer sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
 
 ## Tech stack
 

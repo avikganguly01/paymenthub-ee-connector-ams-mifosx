@@ -188,8 +188,8 @@ public class FineractClient {
      * left behind, its key is asked once more after a longer wait. That one wait covers all earlier tries.
      *
      * <p>
-     * {@code recognised}: Fineract also knows the payment by its transfer code. Only then a server error that it has
-     * stored, and rolled back, is left behind in the same way.
+     * {@code recognised}: Fineract also knows the payment by its transfer code. Only then any other stored failure is
+     * left behind in the same way.
      */
     private String pay(String tenant, String host, String path, Map<String, ?> variables, String body, String id, boolean recognised,
             long conflictPauseMs) {
@@ -201,8 +201,11 @@ public class FineractClient {
             } catch (RestClientResponseException answer) {
                 boolean stored = answer.getResponseHeaders() != null
                         && "true".equalsIgnoreCase(answer.getResponseHeaders().getFirst(CACHED_HEADER));
-                boolean nextKey = FineractErrors.isConflict(FineractErrors.of(answer))
-                        || (recognised && stored && answer.getStatusCode().is5xxServerError());
+                FineractError error = FineractErrors.of(answer);
+                // 425: Fineract is still at work on this key. "Already" stays true, but Fineract checks other things
+                // before it, and under the next key one of those could be the answer.
+                boolean nextKey = FineractErrors.isConflict(error)
+                        || (recognised && stored && answer.getStatusCode().value() != 425 && !FineractErrors.isRepeat(error));
                 if (nextKey && stored && !waited) {
                     waited = true;
                     pause(STORED_ANSWER_PAUSE_MS);

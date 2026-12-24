@@ -1,6 +1,5 @@
 package org.mifos.connector.ams.zeebe;
 
-import static org.mifos.connector.ams.camel.config.CamelProperties.PROCESS_TYPE;
 import static org.mifos.connector.ams.camel.config.CamelProperties.QUOTE_AMOUNT_TYPE;
 import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSACTION_ROLE;
 import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSFER_ACTION;
@@ -12,6 +11,7 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_CURRENCY;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_HOLDING_INSTITUTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_IDENTIFIER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_NUMBER;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACTION_FAILURE_MAP;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.BOOK_TRANSACTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CALLBACK_SUCCESS;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CHANNEL_REQUEST;
@@ -28,7 +28,6 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.QUOTE_SWITCH_REQUEST;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TENANT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSACTION_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSFER_CODE;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSFER_PREPARE_FAILED;
 import static org.mifos.connector.common.ams.dto.TransferActionType.CREATE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.PREPARE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.RELEASE;
@@ -54,7 +53,10 @@ import org.mifos.connector.ams.onus.OnUsTransferJob;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
+import org.mifos.connector.ams.transfer.PayerFunds;
+import org.mifos.connector.ams.transfer.TransferResult;
 import org.mifos.connector.common.ams.dto.QuoteFspResponseDTO;
+import org.mifos.connector.common.ams.dto.TransferActionType;
 import org.mifos.connector.common.channel.dto.TransactionChannelRequestDTO;
 import org.mifos.connector.common.gsma.dto.GsmaTransfer;
 import org.mifos.connector.common.mojaloop.dto.FspMoneyData;
@@ -68,6 +70,7 @@ import org.mifos.connector.common.mojaloop.type.IdentifierType;
 import org.mifos.connector.common.mojaloop.type.InitiatorType;
 import org.mifos.connector.common.mojaloop.type.Scenario;
 import org.mifos.connector.common.mojaloop.type.TransactionRole;
+import org.mifos.connector.common.worker.Step;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -87,6 +90,10 @@ public class ZeebeeWorkers {
     public static final String WORKER_ACCOUNT_IDENTIFIER = "account-identifier-";
     public static final String WORKER_SEND_CALLBACK = "send-callback";
     public static final String WORKER_ONUS_TRANSFER = "onus-transfer-";
+
+    /** The workers that setupWorkers opens once, and those it opens for each bank. All share the client's threads. */
+    private static final int WORKERS = 4;
+    private static final int WORKERS_PER_BANK = 9;
 
     private Logger logger = LoggerFactory.getLogger(this.getClass());
 
@@ -118,13 +125,19 @@ public class ZeebeeWorkers {
     @Autowired(required = false)
     private OnUsTransferJob onUsTransferJob;
 
+    @Autowired
+    private PayerFunds payerFunds;
+
+    @Autowired
+    private TransferResult transferResult;
+
     @Value("#{'${dfspids}'.split(',')}")
     private List<String> dfspids;
 
     // Kept as @Value: the value can be a SpEL expression (see the commented-out block in application.yml)
-    // and only @Value evaluates those.
+    // and only @Value evaluates those. Null if it isn't set.
     @Value("${zeebe.client.evenly-allocated-max-jobs}")
-    private int workerMaxJobs;
+    private Integer workerMaxJobs;
 
     @Value("${interop-party-registration.enabled}")
     private boolean interopPartyRegistrationEnabled;
@@ -132,80 +145,13 @@ public class ZeebeeWorkers {
     @PostConstruct
     public void setupWorkers() {
         if (zeebeProperties.enabled()) {
-            zeebeClient.newWorker().jobType("block-funds").handler((client, job) -> {
-                logWorkerDetails(job);
-                if (amsLocalProperties.enabled()) {
-                    Exchange ex = new DefaultExchange(camelContext);
-                    zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, EXTERNAL_ACCOUNT_ID,
-                            TENANT_ID, LOCAL_QUOTE_RESPONSE, PROCESS_TYPE);
-                    // the same on every try, so that Fineract recognises a repeated hold
-                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID));
-                    TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
-                            TransactionChannelRequestDTO.class);
-                    ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
-                    ex.setProperty(PARTY_ID, channelRequest.getPayer().getPartyIdInfo().getPartyIdentifier());
-                    ex.setProperty(TRANSFER_ACTION, PREPARE.name());
-                    ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
-                    ex.setProperty(TRANSACTION_ROLE, TransactionRole.PAYER.name());
-                    ex.setProperty("payeeTenantId", job.getVariablesAsMap().get("payeeTenantId"));
-                    logger.debug("Payee Id before block funds {}", job.getVariablesAsMap().get("payeeTenantId"));
-                    producerTemplate.send("direct:send-transfers", ex);
-                    logger.info("Zeebe variable {}", job.getVariablesAsMap());
-                } else {
-                    Map<String, Object> variables = new HashMap<>();
-                    variables.put(TRANSFER_PREPARE_FAILED, false);
-                    zeebeClient.newCompleteCommand(job.getKey()).variables(variables).send();
-                }
-            }).name("block-funds").maxJobsActive(workerMaxJobs).open();
-
-            zeebeClient.newWorker().jobType("book-funds").handler((client, job) -> {
-                logWorkerDetails(job);
-                if (amsLocalProperties.enabled()) {
-                    Exchange ex = new DefaultExchange(camelContext);
-                    zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, TENANT_ID,
-                            EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE, TRANSFER_CODE);
-                    // the job's code counts: a hold made by an older version has a random one
-                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID), String.class));
-                    TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
-                            TransactionChannelRequestDTO.class);
-                    ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
-                    ex.setProperty(PARTY_ID, channelRequest.getPayer().getPartyIdInfo().getPartyIdentifier());
-                    ex.setProperty(TRANSFER_ACTION, CREATE.name());
-                    ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
-                    ex.setProperty(TRANSACTION_ROLE, TransactionRole.PAYER.name());
-                    ex.setProperty("payeeTenantId", job.getVariablesAsMap().get("payeeTenantId"));
-                    ex.setProperty("processType", "api");
-                    producerTemplate.send("direct:send-transfers", ex);
-                } else {
-                    Map<String, Object> variables = new HashMap<>();
-                    variables.put("transferCreateFailed", false);
-                    zeebeClient.newCompleteCommand(job.getKey()).variables(variables).send();
-                }
-            }).name("book-funds").maxJobsActive(workerMaxJobs).open();
-
-            zeebeClient.newWorker().jobType("release-block").handler((client, job) -> {
-                logWorkerDetails(job);
-                if (amsLocalProperties.enabled()) {
-                    Exchange ex = new DefaultExchange(camelContext);
-                    zeebeVariablesToCamelProperties(job.getVariablesAsMap(), ex, TRANSACTION_ID, CHANNEL_REQUEST, TENANT_ID,
-                            EXTERNAL_ACCOUNT_ID, LOCAL_QUOTE_RESPONSE, TRANSFER_CODE);
-                    // the job's code counts: a hold made by an older version has a random one
-                    ex.setProperty(TRANSFER_CODE, ex.getProperty(TRANSFER_CODE, ex.getProperty(TRANSACTION_ID), String.class));
-                    TransactionChannelRequestDTO channelRequest = objectMapper.readValue(ex.getProperty(CHANNEL_REQUEST, String.class),
-                            TransactionChannelRequestDTO.class);
-                    ex.setProperty(PARTY_ID_TYPE, channelRequest.getPayer().getPartyIdInfo().getPartyIdType().name());
-                    ex.setProperty(PARTY_ID, channelRequest.getPayer().getPartyIdInfo().getPartyIdentifier());
-                    ex.setProperty(TRANSFER_ACTION, RELEASE.name());
-                    ex.setProperty(ZEEBE_JOB_KEY, job.getKey());
-                    ex.setProperty(TRANSACTION_ROLE, TransactionRole.PAYEE.name());
-                    ex.setProperty("payeeTenantId", job.getVariablesAsMap().get("payeeTenantId"));
-                    producerTemplate.send("direct:send-transfers", ex);
-                } else {
-                    Map<String, Object> variables = new HashMap<>();
-                    variables.put("transferReleaseFailed", false);
-                    zeebeClient.newCompleteCommand(job.getKey()).variables(variables).send();
-                }
-            }).name("release-block").maxJobsActive(workerMaxJobs).open();
+            if (workerMaxJobs == null) {
+                // a job's time starts when it is fetched, so no more jobs are fetched than there are threads
+                workerMaxJobs = Math.max(zeebeProperties.client().maxExecutionThreads() / (WORKERS + WORKERS_PER_BANK * dfspids.size()), 1);
+            }
+            openTransfer("block-funds", PREPARE, payerFunds::hold);
+            openTransfer("book-funds", CREATE, payerFunds::book);
+            openTransfer("release-block", RELEASE, payerFunds::release);
 
             for (String dfspid : dfspids) {
                 logger.info("DFSPID {}", dfspid);
@@ -528,6 +474,13 @@ public class ZeebeeWorkers {
 
             }).name(WORKER_SEND_CALLBACK).maxJobsActive(workerMaxJobs).open();
         }
+    }
+
+    /** A money step in Fineract. Without Fineract (ams.local.enabled=false) it is done at once. */
+    private void openTransfer(String jobType, TransferActionType action, Step transfer) {
+        Step step = amsLocalProperties.enabled() ? transfer : variables -> Map.of(ACTION_FAILURE_MAP.get(action.name()), false);
+        zeebeClient.newWorker().jobType(jobType).handler(moneyStep(step, variables -> transferResult.failed(variables, action)))
+                .name(jobType).maxJobsActive(workerMaxJobs).open();
     }
 
     /**

@@ -128,11 +128,10 @@ class TransferIdsTest extends FineractRecording {
 
     @ParameterizedTest
     @EnumSource(names = { "HOLD", "BOOK", "RELEASE" })
-    void today_noTransferIsSentWithoutACode(Step step) {
+    void aPayersStepWithoutAnyIdStopsForAPerson(Step step) {
         Map<String, Object> job = step.job("MSISDN", PHONE);
         job.keySet().removeAll(List.of("transactionId", "transferCode"));
 
-        assertThat(zeebe.run(step.jobType, job)).isEqualTo(TOLD_NOTHING);
-        assertThat(payments()).isEmpty();
+        stopsForAPerson(step.jobType, job, "Zeebe variable 'transactionId' is missing");
     }
 }

@@ -317,6 +317,28 @@ class FineractClientTest {
         assertThat(keys()).containsExactly("code-1-PAYER", "code-1-PAYER", "code-1-PAYER#2", "tx-1", "tx-1");
     }
 
+    @Test
+    void aStoredRefusalEndsWithATransferOnly() {
+        answer(200, "{}");
+        answerStored("(code-1-PAYER|tx-1)", 403, code("error.msg.savingsaccount.transaction.insufficient.account.balance"), true);
+
+        client.transfer(BANK, CREATE, transfer("code-1", PAYER));
+        assertThatThrownBy(() -> client.repayLoan(BANK, "000000012", "{}", "tx-1")).isInstanceOf(FineractRefusedException.class);
+        assertThatThrownBy(() -> client.accountTransfer(BANK, Map.of(), "tx-1", 0)).isInstanceOf(FineractRefusedException.class);
+
+        assertThat(keys()).containsExactly("code-1-PAYER", "code-1-PAYER", "code-1-PAYER#2", "tx-1", "tx-1");
+    }
+
+    /** Under the next key Fineract could say "too little money", although the money is held. */
+    @Test
+    void aStoredAlreadyIsTheAnswer() {
+        answerStored(".*", 403, code("error.msg.interop.transfer.already.committed"), true);
+
+        assertThatThrownBy(() -> client.transfer(BANK, PREPARE, transfer("code-1", PAYER))).isInstanceOf(FineractRefusedException.class);
+
+        assertThat(keys()).containsExactly("code-1-PAYER");
+    }
+
     /** 425: Fineract is still at work on this key, and sends our own request back. */
     @ParameterizedTest
     @CsvSource({ "425, true", "500, false", "503, false", "429, false", "401, false", "302, false" })

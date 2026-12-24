@@ -150,7 +150,12 @@ class MoneyStepsTest extends FineractRecording {
         String request = step.request(step.code);
         assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
         assertThat(received()).isEqualTo(step == Step.LOAN ? List.of(request) : List.of(lookup("MSISDN/" + PHONE), request));
-        assertThat(keysSent()).containsOnly(step == Step.LOAN ? "tx-1" : null);
+        String key = switch (step) {
+            case LOAN -> "tx-1";
+            case COMMIT, DEPOSIT -> null;
+            default -> step.code + "-" + step.role;
+        };
+        assertThat(keysSent().getLast()).isEqualTo(key);
     }
 
     @ParameterizedTest
@@ -178,7 +183,7 @@ class MoneyStepsTest extends FineractRecording {
     }
 
     /**
-     * Only the code is compared: today the transfer is sent without an account, and its refusal is the one reported.
+     * Only the code is compared: the payee's steps send the transfer without an account today, and report its refusal.
      */
     @ParameterizedTest
     @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "LOAN")
@@ -190,10 +195,7 @@ class MoneyStepsTest extends FineractRecording {
 
         Map<String, Object> completed = completed(step.jobType, job);
 
-        assertThat(completed).containsEntry("errorCode", "PayerNotFound");
-        if (!step.api()) { // see today_aRefusedHoldOrBookingSetsNoFailureFlag
-            assertThat(completed).containsEntry(step.failureFlag, true);
-        }
+        assertThat(completed).containsEntry("errorCode", "PayerNotFound").containsEntry(step.failureFlag, true);
     }
 
     @ParameterizedTest
@@ -212,9 +214,6 @@ class MoneyStepsTest extends FineractRecording {
         String detailed = refusal(fineractsCode);
         String brief = refusalWithoutDetails(fineractsCode);
         for (Step step : Step.values()) {
-            if (step.action.equals("PREPARE") && errorCode.equals("PayerInsufficientBalance")) {
-                continue; // see today_aHoldIsRefusedWithoutBeingLookedUp
-            }
             assertRefused(step, detailed, errorCode, hubError(errorCode, description, detailed, "Not possible."));
             assertRefused(step, brief, errorCode, hubError(errorCode, description, brief, "Refused."));
         }
@@ -261,7 +260,7 @@ class MoneyStepsTest extends FineractRecording {
 
         assertVariables(job, completed, step.done(step.code, ANSWER, "code-from-fineract"));
         assertThat(transfersSent()).hasSize(4).containsOnly(step.request(step.code));
-        if (step != Step.LOAN) { // its pauses are in TransferIdsTest
+        if (step == Step.COMMIT || step == Step.DEPOSIT) { // the others' pauses are in FineractClientTest
             // at least 200, 400 and 600 ms; the clock may be a little off
             List<LoggedRequest> requests = requests();
             assertThat(Duration.between(requests.get(1).getLoggedDate().toInstant(), requests.getLast().getLoggedDate().toInstant()))
@@ -350,23 +349,7 @@ class MoneyStepsTest extends FineractRecording {
 
     /** The workflow then takes its default path, as if the money had moved. */
     @ParameterizedTest
-    @EnumSource(names = { "HOLD_API", "BOOK" })
-    void today_aRefusedHoldOrBookingSetsNoFailureFlag(Step step) {
-        String code = "validation.msg.something";
-        answer("acc-1");
-        answer("POST", TRANSFERS, 403, refusal(code));
-
-        completes(step.jobType, step.job("MSISDN", PHONE), Map.of("errorCode", code, "errorInformation", "Not possible.", "errorPayload",
-                parsed(refusal(code)), "isErrorHandled", true, "fineractResponseBody",
-                "ErrorResponse(developerMessage=The request was refused., httpStatusCode=403, defaultUserMessage=Refused., "
-                        + "userMessageGlobalisationCode=validation.msg.domain.rule.violation, errors=[FineractError("
-                        + "developerMessage=Not possible: 7, defaultUserMessage=Not possible., "
-                        + "userMessageGlobalisationCode=validation.msg.something, parameterName=id, value=7, args=[Args(value=7)])])"));
-    }
-
-    /** Here too the workflow takes its default path. */
-    @ParameterizedTest
-    @EnumSource
+    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
     void today_anUnknownBankSetsNoFailureFlag(Step step) {
         Map<String, Object> job = step.job("MSISDN", PHONE);
         job.put(step == Step.LOAN ? "accountHoldingInstitutionId" : "tenantId", "nobank");
@@ -375,37 +358,17 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(received()).isEmpty();
     }
 
-    /** The first try may have made the hold. */
-    @ParameterizedTest
-    @CsvSource({ "error.msg.interop.transfer.already.on.hold, error.msg.interop.transfer.already.on.hold",
-            "error.msg.interop.transfer.already.committed, error.msg.interop.transfer.already.committed",
-            "error.msg.savingsaccount.transaction.insufficient.account.balance, PayerInsufficientBalance",
-            "error.msg.savingsaccount.transaction.insufficient.account.balance.withdraw, PayerInsufficientBalance" })
-    void today_aHoldIsRefusedWithoutBeingLookedUp(String fineractsCode, String errorCode) {
-        for (Step step : List.of(Step.HOLD, Step.HOLD_API)) {
-            FINERACT.resetRequests();
-            answer("acc-1");
-            answer("POST", TRANSFERS, 403, refusal(fineractsCode));
-
-            Map<String, Object> completed = completed(step);
-
-            assertThat(completed).containsEntry("errorCode", errorCode);
-            assertThat(completed.get(step.failureFlag)).isEqualTo(step.api() ? null : true);
-            assertThat(received()).hasSize(2);
-        }
-    }
-
     @ParameterizedTest
     @ValueSource(ints = { 400, 409 })
     void today_anUnknownCodeIsARefusal(int status) {
-        for (Step step : Step.values()) {
+        for (Step step : List.of(Step.COMMIT, Step.DEPOSIT, Step.LOAN)) {
             answer("acc-1");
             answer("POST", BOTH, status, refusal("error.msg.something.else"));
 
             assertThat(completed(step)).containsEntry("errorCode", "error.msg.something.else")
                     .containsEntry("errorInformation", "Not possible.").containsEntry("isErrorHandled", true);
         }
-        assertThat(transfersSent()).hasSize(Step.values().length);
+        assertThat(transfersSent()).hasSize(3);
     }
 
     @Test
@@ -420,20 +383,19 @@ class MoneyStepsTest extends FineractRecording {
 
     /** Fineract may have moved the money before it failed. */
     @ParameterizedTest
-    @EnumSource
+    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
     void today_aServerErrorInJsonIsARefusalWithoutACode(Step step) {
         answer("acc-1");
         answer("POST", BOTH, 500, SERVER_ERROR);
 
         Map<String, Object> completed = completed(step);
 
-        assertThat(completed).containsEntry("errorCode", null).containsEntry("errorInformation", null).containsEntry("isErrorHandled",
-                true);
-        assertThat(completed.get(step.failureFlag)).isEqualTo(step.api() ? null : true);
+        assertThat(completed).containsEntry("errorCode", null).containsEntry("errorInformation", null).containsEntry("isErrorHandled", true)
+                .containsEntry(step.failureFlag, true);
     }
 
     @ParameterizedTest
-    @EnumSource(mode = EnumSource.Mode.EXCLUDE, names = "LOAN")
+    @EnumSource(names = { "COMMIT", "DEPOSIT" })
     void today_aTransferIsSentAfterAnUnclearLookup(Step step) {
         answer("POST", TRANSFERS, 200, ANSWER);
         Map<String, Object> job = step.job("MSISDN", PHONE);
@@ -448,20 +410,8 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(transfersSent()).hasSize(3).last().asString().doesNotContain("accountId");
     }
 
-    /** The money has moved. */
     @ParameterizedTest
-    @EnumSource(names = { "HOLD_API", "BOOK" })
-    void today_anAnswerWithoutATransferCodeIsNotReported(Step step) {
-        answer("acc-1");
-        for (String body : List.of("{}", "")) {
-            answer("POST", TRANSFERS, 200, body);
-            assertThat(run(step)).isEqualTo(TOLD_NOTHING);
-        }
-        assertThat(transfersSent()).hasSize(2);
-    }
-
-    @ParameterizedTest
-    @EnumSource
+    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
     void today_aServerErrorThatIsNotJson(Step step) {
         answer("acc-1");
         answer("POST", BOTH, 502, GATEWAY_ERROR);
@@ -484,7 +434,7 @@ class MoneyStepsTest extends FineractRecording {
     }
 
     @ParameterizedTest
-    @EnumSource
+    @EnumSource(names = { "COMMIT", "DEPOSIT", "LOAN" })
     void today_noAnswerIsNotReported(Step step) {
         assertThat(runWhileFineractIsDown(step.jobType, step.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
 
@@ -510,21 +460,11 @@ class MoneyStepsTest extends FineractRecording {
         answer("acc-1");
         answer("POST", BOTH, 403, refusal);
         answer("GET", "/savingsaccounts/external-id/.*", 200, "{\"transactions\":[]}");
-        Map<String, Object> job = step.job("MSISDN", PHONE);
-
-        Map<String, Object> completed = completed(step.jobType, job);
-
         Map<String, Object> added = new HashMap<>(refused(refusal, errorCode, errorInformation));
-        if (step.api()) {
-            // see today_aRefusedHoldOrBookingSetsNoFailureFlag
-            assertThat(completed).doesNotContainEntry(step.failureFlag, false);
-            List.of("transferCreateFailed", "transferPrepareFailed", "fineractResponseBody").forEach(completed::remove);
-            added.remove("fineractResponseBody");
-        } else {
-            added.put("transferCreateFailed", true);
-            added.put(step.failureFlag, true);
-        }
-        assertVariables(job, completed, added);
+        added.put("transferCreateFailed", true);
+        added.put(step.failureFlag, true);
+
+        completes(step.jobType, step.job("MSISDN", PHONE), added);
         assertThat(transfersSent()).containsExactly(step.request(step.code));
     }
 }

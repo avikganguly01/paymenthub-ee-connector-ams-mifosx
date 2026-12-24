@@ -18,15 +18,17 @@ public final class FineractErrors {
     private static final String NOBODY_HAS_THIS_IDENTIFIER = "error.msg.interop.account.not.found";
     private static final String NO_SUCH_SAVINGS_ACCOUNT = "error.msg.saving.account.id.invalid";
     private static final String TOO_LITTLE_MONEY = "insufficient.account.balance";
+    private static final String NO_SUCH_HOLD = "error.msg.interop.onhold.transfer.missing";
+    /** Fineract swaps the two: a repeated hold gets "committed", a repeated booking "on hold". */
+    private static final Set<String> REPEATS = Set.of("error.msg.interop.transfer.already.committed",
+            "error.msg.interop.transfer.already.on.hold");
 
     // A refusal is final, so a code belongs here only if Fineract says no to this payment, not to our login or to
     // itself.
     private static final Set<Integer> REFUSAL_STATUSES = Set.of(400, 403, 404);
-    private static final Set<String> REFUSALS = Set.of(NOBODY_HAS_THIS_IDENTIFIER, NO_SUCH_SAVINGS_ACCOUNT,
-            "error.msg.interop.transaction.not.allowed", "error.msg.interop.transfer.already.committed",
-            "error.msg.interop.transfer.already.on.hold", "error.msg.interop.onhold.transfer.missing",
-            "error.msg.savings.account.debit.transaction.not.allowed", "error.msg.savings.account.credit.transaction.not.allowed",
-            "error.msg.accounttransfer.different.currencies");
+    private static final Set<String> REFUSALS = Set.of(NOBODY_HAS_THIS_IDENTIFIER, NO_SUCH_SAVINGS_ACCOUNT, NO_SUCH_HOLD,
+            "error.msg.interop.transaction.not.allowed", "error.msg.savings.account.debit.transaction.not.allowed",
+            "error.msg.savings.account.credit.transaction.not.allowed", "error.msg.accounttransfer.different.currencies");
     private static final List<String> REFUSALS_START_WITH = List.of("validation.msg.", "error.msg.currency.currencyCode");
     private static final List<String> REFUSALS_CONTAIN = List.of(TOO_LITTLE_MONEY, "not.active", "inactive", "blocked", "closed");
 
@@ -57,8 +59,9 @@ public final class FineractErrors {
 
     static boolean isRefusal(FineractError error) {
         String code = error.code();
-        return code != null && REFUSAL_STATUSES.contains(error.status()) && !code.contains("not.authorized") && (REFUSALS.contains(code)
-                || REFUSALS_START_WITH.stream().anyMatch(code::startsWith) || REFUSALS_CONTAIN.stream().anyMatch(code::contains));
+        return code != null && REFUSAL_STATUSES.contains(error.status()) && !code.contains("not.authorized")
+                && (REFUSALS.contains(code) || REPEATS.contains(code) || REFUSALS_START_WITH.stream().anyMatch(code::startsWith)
+                        || REFUSALS_CONTAIN.stream().anyMatch(code::contains));
     }
 
     static boolean isConflict(FineractError error) {
@@ -68,6 +71,16 @@ public final class FineractErrors {
     /** Fineract itself says so. A 404 without its code can come from a proxy. */
     static boolean isNotFound(FineractError error) {
         return error.status() == 404 && (NOBODY_HAS_THIS_IDENTIFIER.equals(error.code()) || NO_SUCH_SAVINGS_ACCOUNT.equals(error.code()));
+    }
+
+    /** Fineract has this hold or booking already. A hold counts also after its release. */
+    public static boolean isRepeat(FineractError error) {
+        return error.code() != null && REPEATS.contains(error.code());
+    }
+
+    /** Nothing is held under the transfer code: it never was, or it was released or booked. */
+    public static boolean isNoSuchHold(FineractError error) {
+        return NO_SUCH_HOLD.equals(error.code());
     }
 
     public static boolean isInsufficientBalance(FineractError error) {
