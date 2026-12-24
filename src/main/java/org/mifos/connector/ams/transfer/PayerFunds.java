@@ -90,11 +90,13 @@ public class PayerFunds {
         try {
             answer = fineract.transfer(tenant, RELEASE, release);
         } catch (FineractRefusedException refusal) {
-            // the hold is also gone when the money was booked
-            if (!FineractErrors.isNoSuchHold(refusal.error()) || fineract.hasWithdrawal(tenant, release.getAccountId(), code)) {
+            // the hold can also be on another account, or gone because the money was booked
+            Object heldOn = variables.get(EXTERNAL_ACCOUNT_ID);
+            if (!FineractErrors.isNoSuchHold(refusal.error()) || (heldOn != null && !heldOn.equals(release.getAccountId()))
+                    || fineract.hasWithdrawal(tenant, release.getAccountId(), code)) {
                 throw refusal;
             }
-            answer = json.createObjectNode().put("transferCode", code).put("alreadyReleased", true).toString();
+            answer = json.createObjectNode().put("transferCode", code).toString();
         }
         return result.done(RELEASE, code, answer);
     }

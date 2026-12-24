@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.AmsConnectorApplication;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
@@ -296,13 +297,24 @@ class FineractClientTest {
         assertThat(keys()).containsExactly("tx-1", "tx-1");
     }
 
-    @Test
-    void theSixthConflictEndsTheTry(CapturedOutput log) {
-        answerStored(".*", 409, CONFLICT, false);
+    @ParameterizedTest
+    @ValueSource(booleans = { false, true })
+    void theLastKeyEndsTheTry(boolean stored, CapturedOutput log) {
+        answerStored(".*", 409, CONFLICT, stored);
 
         triedAgain(() -> client.transfer(BANK, PREPARE, transfer("code-1", PAYER)), log);
 
-        assertThat(keys()).hasSize(6).endsWith("code-1-PAYER#6");
+        assertThat(keys()).endsWith("code-1-PAYER#19", "code-1-PAYER#20");
+    }
+
+    @Test
+    void aPaymentThatWaitsForApprovalStopsForAPerson() {
+        answer(200, "{\"commandId\":5,\"rollbackTransaction\":true}");
+
+        assertThatThrownBy(() -> client.transfer(BANK, PREPARE, transfer("code-1", PAYER))).isInstanceOf(CannotRetryException.class)
+                .hasMessageContaining("waits for approval");
+        assertThatThrownBy(() -> client.repayLoan(BANK, "000000012", "{}", "tx-1")).isInstanceOf(CannotRetryException.class);
+        assertThatThrownBy(() -> client.accountTransfer(BANK, Map.of(), "tx-1", 0)).isInstanceOf(CannotRetryException.class);
     }
 
     @Test

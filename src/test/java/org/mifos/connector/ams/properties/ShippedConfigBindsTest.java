@@ -62,7 +62,7 @@ class ShippedConfigBindsTest {
             assertThat(context.getBean(AmsLocalProperties.class).interop().quotesPath()).isNotBlank();
             assertThat(context.getBean(MockServiceProperties.class).loan().repaymentPath()).isNotBlank();
             assertThat(context.getBean(ZeebeProperties.class).broker().contactpoint()).isNotBlank();
-            assertThat(context.getBean(ZeebeProperties.class).client().maxExecutionThreads()).isEqualTo(50);
+            assertThat(context.getBean(ZeebeProperties.class).client().maxExecutionThreads()).isEqualTo(200);
         });
     }
 

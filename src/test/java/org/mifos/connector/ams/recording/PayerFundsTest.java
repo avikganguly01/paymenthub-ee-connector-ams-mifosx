@@ -16,8 +16,11 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.ams.recording.MoneyStepsTest.Step;
 import org.mifos.connector.common.worker.WorkerHarness.Outcome;
+import org.springframework.beans.factory.annotation.Value;
 
 /** Holding, booking and releasing the payer's money when Fineract loses an answer, refuses, or is down. */
 class PayerFundsTest extends FineractRecording {
@@ -28,27 +31,33 @@ class PayerFundsTest extends FineractRecording {
     private static final String ALREADY_HELD = "error.msg.interop.transfer.already.committed";
     private static final String NO_ANSWER = "No answer: NoHttpResponseException";
 
+    @Value("${zeebe.client.max-execution-threads}")
+    private int threads;
+
+    /** The payer's identifier still belongs to the account that has the hold. */
     private static Map<String, Object> job(Step step) {
-        return step.job("MSISDN", PHONE);
+        Map<String, Object> job = step.job("MSISDN", PHONE);
+        job.put("externalAccountId", "acc-1");
+        return job;
     }
 
     private void assertTriedAgain(Step step, String message) {
         assertThat(zeebe.run(step.jobType, job(step))).isEqualTo(new Outcome(null, 2, Duration.ofSeconds(10), message));
     }
 
-    private static void answerTheKeyOfTheHold(ResponseDefinitionBuilder answer) {
-        FINERACT.stubFor(post(urlPathMatching(".*" + TRANSFERS)).withHeader("Idempotency-Key", equalTo("tx-1-PAYER")).willReturn(answer));
+    private static void answerKey(String key, ResponseDefinitionBuilder answer) {
+        FINERACT.stubFor(post(urlPathMatching(".*" + TRANSFERS)).withHeader("Idempotency-Key", equalTo(key)).willReturn(answer));
     }
 
     private void assertARepeatGetsTheFirstAnswer(String codeForAnotherKey) {
         answer("acc-1");
         answer("POST", TRANSFERS, 403, refusal(codeForAnotherKey));
 
-        answerTheKeyOfTheHold(aResponse().withFault(Fault.EMPTY_RESPONSE));
+        answerKey("tx-1-PAYER", aResponse().withFault(Fault.EMPTY_RESPONSE));
         assertTriedAgain(Step.HOLD, NO_ANSWER);
 
         String stored = "{\"transferCode\":\"tx-1\"}";
-        answerTheKeyOfTheHold(aResponse().withHeader("x-served-from-cache", "true").withBody(stored));
+        answerKey("tx-1-PAYER", aResponse().withHeader("x-served-from-cache", "true").withBody(stored));
         completes("block-funds", job(Step.HOLD), Step.HOLD.done("tx-1", stored, null));
     }
 
@@ -82,18 +91,46 @@ class PayerFundsTest extends FineractRecording {
                 NO_SUCH_HOLD);
     }
 
+    /** An operator can let a workflow do so. */
+    @Test
+    void aRefusedBookingIsTriedAnew() {
+        String booked = "{\"transferCode\":\"code-1\"}";
+        ResponseDefinitionBuilder refused = aResponse().withStatus(403).withBody(refusal("error.msg.savings.account.blocked"));
+        answer("acc-1");
+        answer("POST", TRANSFERS, 200, booked);
+        answerKey("code-1-PAYER", refused);
+        assertThat(completed("book-funds", job(Step.BOOK))).containsEntry("transferCreateFailed", true);
+
+        answerKey("code-1-PAYER", refused.withHeader("x-served-from-cache", "true"));
+
+        completes("book-funds", job(Step.BOOK), Step.BOOK.done("code-1", booked, "code-1"));
+    }
+
     private static void answerNoSuchHold(int status, String account) {
         answer("acc-1");
         answer("POST", TRANSFERS, 404, refusal(NO_SUCH_HOLD));
         answer("GET", "/savingsaccounts/external-id/acc-1", status, account);
     }
 
-    @Test
-    void aRepeatedReleaseIsDone() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = "acc-1")
+    void aRepeatedReleaseIsDone(String accountOfTheQuote) {
         answerNoSuchHold(200, "{\"id\":11,\"transactions\":[]}");
+        Map<String, Object> job = job(Step.RELEASE);
+        job.put("externalAccountId", accountOfTheQuote);
 
-        completes("release-block", job(Step.RELEASE),
-                Step.RELEASE.done("code-1", "{\"transferCode\":\"code-1\",\"alreadyReleased\":true}", null));
+        completes("release-block", job, Step.RELEASE.done("code-1", "{\"transferCode\":\"code-1\"}", null));
+    }
+
+    /** The hold can still be there. */
+    @Test
+    void aReleaseFailsWhenTheIdentifierHasMovedToAnotherAccount() {
+        answerNoSuchHold(200, "{\"id\":11,\"transactions\":[]}");
+        Map<String, Object> job = job(Step.RELEASE);
+        job.put("externalAccountId", "acc-2");
+
+        assertThat(completed("release-block", job)).containsEntry("transferReleaseFailed", true).containsEntry("errorCode", NO_SUCH_HOLD);
     }
 
     @Test
@@ -184,6 +221,6 @@ class PayerFundsTest extends FineractRecording {
     /** A job that waits too long for a thread is handed out again, and its money step runs twice. */
     @Test
     void noMoreJobsThanThreads() {
-        assertThat(zeebe.jobTypes().stream().mapToInt(zeebe::maxJobsActive).sum()).isLessThanOrEqualTo(50);
+        assertThat(zeebe.jobTypes().stream().mapToInt(zeebe::maxJobsActive).sum()).isLessThanOrEqualTo(threads);
     }
 }

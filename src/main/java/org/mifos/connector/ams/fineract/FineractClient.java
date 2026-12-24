@@ -46,8 +46,8 @@ public class FineractClient {
     public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
     /** "true" on an answer that Fineract gave to this key before. */
     public static final String CACHED_HEADER = "x-served-from-cache";
-    /** Keys used for one payment. What makes a next key necessary doesn't last, so a few are plenty. */
-    public static final int MAX_KEYS = 6;
+    /** Keys used for one payment. A person who runs a refused step again uses up one each time. */
+    public static final int MAX_KEYS = 20;
     /** The length of Fineract's column. */
     private static final int MAX_KEY_LENGTH = 50;
     private static final long CONFLICT_PAUSE_MS = 200;
@@ -197,7 +197,11 @@ public class FineractClient {
         boolean waited = false;
         while (true) {
             try {
-                return send(tenant, HttpMethod.POST, host, path, variables, body, idempotencyKey(id, attempt));
+                String done = send(tenant, HttpMethod.POST, host, path, variables, body, idempotencyKey(id, attempt));
+                if (waitsForApproval(done)) {
+                    throw new CannotRetryException("This waits for approval in Fineract, nothing has moved yet");
+                }
+                return done;
             } catch (RestClientResponseException answer) {
                 boolean stored = answer.getResponseHeaders() != null
                         && "true".equalsIgnoreCase(answer.getResponseHeaders().getFirst(CACHED_HEADER));
@@ -219,6 +223,15 @@ public class FineractClient {
                 }
                 attempt++;
             }
+        }
+    }
+
+    /** Fineract also answers 200 when a second person has to approve the request first. */
+    private boolean waitsForApproval(String answer) {
+        try {
+            return json.readTree(answer).path("rollbackTransaction").asBoolean();
+        } catch (JsonProcessingException unreadable) {
+            return false;
         }
     }
 

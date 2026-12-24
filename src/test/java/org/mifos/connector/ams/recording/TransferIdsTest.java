@@ -112,12 +112,12 @@ class TransferIdsTest extends FineractRecording {
     }
 
     @Test
-    void today_aSixthConflictOnALoanIsARefusal() {
+    void today_aConflictUnderTheLastKeyOfALoanIsARefusal() {
         answerConflict(".*", true);
 
         assertThat(completed(Step.LOAN.jobType, Step.LOAN.job("MSISDN", PHONE))).containsEntry("transferCreateFailed", true)
                 .containsEntry("errorCode", "error.msg.platform.service.query.conflict");
-        assertThat(keys()).hasSize(6);
+        assertThat(keys()).hasSize(20);
     }
 
     private static void answerConflict(String keys, boolean servedFromCache) {
