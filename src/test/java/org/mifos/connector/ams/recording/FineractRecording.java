@@ -54,7 +54,6 @@ import org.springframework.test.context.DynamicPropertySource;
 abstract class FineractRecording {
 
     static final String PHONE = "+27710101999";
-    static final Outcome TOLD_NOTHING = new Outcome(null, null, null, null);
 
     /** The body of a 500 that Fineract answers itself, and of a 502 from a proxy in front of it. */
     static final String SERVER_ERROR = "{\"status\":500,\"error\":\"Internal Server Error\"}";
@@ -187,6 +186,11 @@ abstract class FineractRecording {
                 "userMessageGlobalisationCode":"%s","errors":[]}""".formatted(code);
     }
 
+    /** {@code errorInformation} in the form the switch takes. */
+    static String switchError(String code, String description) {
+        return text(Map.of("errorInformation", Map.of("errorCode", code, "errorDescription", description)));
+    }
+
     /** The variables after a refusal by Fineract. */
     static Map<String, Object> refused(String refusal, String errorCode, String errorInformation) {
         return Map.of("errorCode", errorCode, "errorInformation", errorInformation, "errorPayload", parsed(refusal), "isErrorHandled", true,
@@ -204,13 +208,6 @@ abstract class FineractRecording {
         String text = "Payee FSP not configured";
         return Map.of("errorCode", "PayeeFspNotConfigured", "errorInformation", hubError("PayeeFspNotConfigured", text, text, text),
                 "errorPayload", text, "isErrorHandled", true, "fineractResponseBody", text);
-    }
-
-    /** The variables after a failure that Fineract gave no code for. */
-    static Map<String, Object> noCode() {
-        Map<String, Object> variables = new HashMap<>(Map.of("isErrorHandled", true));
-        List.of("errorCode", "errorInformation", "errorPayload").forEach(name -> variables.put(name, null));
-        return variables;
     }
 
     Outcome runWhileFineractIsDown(String jobType, Map<String, Object> job) {

@@ -50,14 +50,20 @@ public class TransferResult {
 
     /** For StepHandler: {@code variables} are the job's, with the refusal's on top. */
     public Map<String, Object> failed(Map<String, Object> variables, TransferActionType action) {
+        Map<String, Object> result = error(variables);
+        result.put(TRANSFER_CREATE_FAILED, true);
+        result.put(ACTION_FAILURE_MAP.get(action.name()), true);
+        return result;
+    }
+
+    /** The error variables, in Payment Hub's codes where it has one. */
+    public Map<String, Object> error(Map<String, Object> variables) {
         Map<String, Object> result = new HashMap<>();
         result.put(ERROR_CODE, variables.get(ERROR_CODE));
         result.put(ERROR_INFORMATION, variables.get(ERROR_INFORMATION));
         result.put(ERROR_PAYLOAD, variables.get(ERROR_PAYLOAD));
         errorTranslator.translateError(result);
         result.put(FINERACT_RESPONSE_BODY, variables.get(ERROR_PAYLOAD));
-        result.put(TRANSFER_CREATE_FAILED, true);
-        result.put(ACTION_FAILURE_MAP.get(action.name()), true);
         return result;
     }
 }

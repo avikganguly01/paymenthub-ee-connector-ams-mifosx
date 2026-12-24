@@ -97,49 +97,38 @@ class PartyRegistrationTest extends FineractRecording {
                 Invalid responseCode %d at interop identifier registration, partyIdType: MSISDN partyId: %s account: 000000012
                 Exchange:
                 %s""".formatted(status, PHONE, body);
-        Map<String, Object> added = new HashMap<>(Map.of("interopRegistrationFailed", true, "errorInformation",
-                text(Map.of("errorInformation", Map.of("errorCode", "2001", "errorDescription", description)))));
+        Map<String, Object> added = new HashMap<>(
+                Map.of("interopRegistrationFailed", true, "errorInformation", switchError("2001", description)));
         added.put("accountCurrency", currency);
         return added;
     }
 
-    /** The identifier may be registered to another account. */
     @Test
-    void today_anIdentifierIsRegisteredWhenItsLookupFails() {
+    void nothingIsRegisteredAfterAnUnclearLookup() {
         accounts();
         answer("GET", PARTIES, 500, SERVER_ERROR);
-        answer("POST", PARTIES, 200, "{}");
 
-        completes(REGISTER, job("MSISDN", PHONE), DONE);
-        assertThat(received()).last().isEqualTo(register("MSISDN/" + PHONE));
+        isTriedAgain(REGISTER, job("MSISDN", PHONE), "HTTP 500");
+        assertThat(received()).containsExactly(ACCOUNTS, call("GET", "MSISDN/" + PHONE));
     }
 
     @Test
-    void today_aServerErrorInTheRegistration() {
-        answer("GET", "/savingsaccounts", 502, GATEWAY_ERROR);
-        completes(REGISTER, job("MSISDN", PHONE), failed(502, GATEWAY_ERROR, null));
-
-        accounts();
-        answer("GET", PARTIES, 502, GATEWAY_ERROR);
-        assertThat(zeebe.run(REGISTER, job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
-    }
-
-    @Test
-    void today_noAnswerToARegistrationIsNotReported() {
-        assertThat(runWhileFineractIsDown(REGISTER, job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
-
+    void aRegistrationThatStaysUnclearFails() {
         accounts();
         answer("acc-other");
         loseAnswer("DELETE", PARTIES);
-        assertThat(zeebe.run(REGISTER, job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+
+        assertVariables(job("MSISDN", PHONE), zeebe.run(REGISTER, job("MSISDN", PHONE), 1, 1).completed(),
+                Map.of("interopRegistrationFailed", true, "errorInformation", switchError("2001", NO_ANSWER)));
     }
 
     @Test
-    void today_anUnknownBankFailsTheRegistrationWithoutAFlag() {
+    void anUnknownBankFailsTheRegistration() {
         Map<String, Object> job = new HashMap<>(job("MSISDN", PHONE));
         job.put("tenantId", "nobank");
 
-        completes(REGISTER, job, noCode());
+        completes(REGISTER, job,
+                Map.of("interopRegistrationFailed", true, "errorInformation", switchError("2001", "Payee FSP not configured")));
         assertThat(received()).isEmpty();
     }
 }

@@ -1,16 +1,12 @@
 package org.mifos.connector.ams.zeebe;
 
 import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSACTION_ROLE;
-import static org.mifos.connector.ams.camel.config.CamelProperties.TRANSFER_ACTION;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_IDENTIFIER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.ACCOUNT_NUMBER;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CHANNEL_REQUEST;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.PARTY_ID_TYPE;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.REQUESTED_DATE;
-import static org.mifos.connector.ams.zeebe.ZeebeVariables.TENANT_ID;
-import static org.mifos.connector.common.ams.dto.TransferActionType.CREATE;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -98,22 +94,6 @@ public class ZeebeUtil {
         return loanRepaymentDTO;
     }
 
-    public static void setZeebeVariables(Exchange e, Map<String, Object> variables, String requestDate, String accountHoldingInstitutionId,
-            String transactionChannelRequestDTO) {
-        String dateFormat = "dd MMMM yyyy";
-        String currentDate = getCurrentDate(requestDate, dateFormat);
-
-        variables.put(ACCOUNT_IDENTIFIER, e.getProperty(ACCOUNT_IDENTIFIER));
-        variables.put(ACCOUNT_NUMBER, e.getProperty(ACCOUNT_NUMBER));
-        // variables.put(TRANSACTION_ID, UUID.randomUUID().toString());
-        variables.put(TENANT_ID, accountHoldingInstitutionId);
-        variables.put(TRANSFER_ACTION, CREATE.name());
-        variables.put(CHANNEL_REQUEST, transactionChannelRequestDTO);
-        variables.put(REQUESTED_DATE, currentDate);
-        variables.put(EXTERNAL_ACCOUNT_ID, e.getProperty(ACCOUNT_NUMBER));
-        variables.put("payeeTenantId", accountHoldingInstitutionId);
-    }
-
     public static void setZeebeVariablesLoanWorker(Map<String, Object> variables, TransactionChannelRequestDTO transactionRequest) {
         TransactionType transactionType = new TransactionType();
         transactionType.setInitiator(TransactionRole.PAYEE);
@@ -141,22 +121,9 @@ public class ZeebeUtil {
         ex.setProperty(REQUESTED_DATE, existingVariables.get("requestedDate"));
     }
 
-    public Exchange setAccountTypeAndNumber(Exchange e, String accountNo) {
-        String accountTypeIdentifier = "";
-        String accountNumber = "";
-        int accountNoLength = accountNo.length();
-        // Separating account id and prefix
-        for (String accountPrefix : accountPrefixes) {
-            if (accountNo.startsWith(accountPrefix)) {
-                accountNumber = accountNo.substring(accountPrefix.length(), accountNoLength);
-                accountTypeIdentifier = accountNo.substring(0, accountPrefix.length());
-                break;
-            }
-        }
-        logger.debug("Accout number:{}, Identifier:{}", accountNumber, accountTypeIdentifier);
-        e.setProperty(ACCOUNT_NUMBER, accountNumber);
-        e.setProperty(ACCOUNT_IDENTIFIER, accountTypeIdentifier);
-        return e;
+    /** The configured prefix the account number starts with, or "". */
+    public String accountPrefix(String accountNo) {
+        return accountPrefixes.stream().filter(accountNo::startsWith).findFirst().orElse("");
     }
 
     public static String getValueofKey(List<CustomData> customData, String key) {

@@ -73,10 +73,11 @@ class OtherStepsTest extends FineractRecording {
         }
 
         Map<String, Object> refused(int status, String body) {
-            String description = "Invalid responseCode %d for quote on %s side, transactionId: tx-1 Message: %s".formatted(status, name(),
-                    body);
-            return Map.of(failureFlag, true, "errorInformation",
-                    text(Map.of("errorInformation", Map.of("errorCode", errorCode, "errorDescription", description))));
+            return failed("Invalid responseCode %d for quote on %s side, transactionId: tx-1 Message: %s".formatted(status, name(), body));
+        }
+
+        Map<String, Object> failed(String description) {
+            return Map.of(failureFlag, true, "errorInformation", switchError(errorCode, description));
         }
     }
 
@@ -122,7 +123,6 @@ class OtherStepsTest extends FineractRecording {
         assertThat(received()).hasSize(2);
     }
 
-    /** The text is not compared: it comes from the quote that today is requested all the same. */
     @ParameterizedTest
     @EnumSource
     void aQuoteForAnUnknownAccountIsRefused(Quote quote) {
@@ -137,48 +137,34 @@ class OtherStepsTest extends FineractRecording {
 
     @ParameterizedTest
     @EnumSource
-    void today_aQuoteIsRequestedWithoutAnAccountWhenTheLookupFails(Quote quote) {
-        answer("POST", QUOTES, 200, "{}");
-        for (int status : List.of(404, 500)) {
-            FINERACT.resetRequests();
-            answer("GET", PARTIES, status, SERVER_ERROR);
-
-            assertThat(completed(quote.jobType, quote.job("MSISDN", PHONE))).containsEntry(quote.failureFlag, false);
-            assertThat(receivedByQuotes()).containsExactly("greenbank GET interop:/interoperation/parties/MSISDN/" + PHONE,
-                    quote.request(""));
-        }
-    }
-
-    @ParameterizedTest
-    @EnumSource
-    void today_aServerErrorIsARefusedQuote(Quote quote) {
+    void aQuoteThatNeverAnswersFailsTheTransaction(Quote quote) {
         answer("acc-1");
-        answer("POST", QUOTES, 502, GATEWAY_ERROR);
-        completes(quote.jobType, quote.job("MSISDN", PHONE), quote.refused(502, GATEWAY_ERROR));
-        assertThat(received()).hasSize(2);
+        answer("POST", QUOTES, 500, SERVER_ERROR);
+        Map<String, Object> job = quote.job("MSISDN", PHONE);
 
-        answer("GET", PARTIES, 502, GATEWAY_ERROR);
-        assertThat(zeebe.run(quote.jobType, quote.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+        isTriedAgain(quote.jobType, job, "HTTP 500");
+        assertVariables(job, zeebe.run(quote.jobType, job, 1, 1).completed(), quote.failed("HTTP 500"));
     }
 
     @ParameterizedTest
     @EnumSource
-    void today_noAnswerToAQuoteIsNotReported(Quote quote) {
-        assertThat(runWhileFineractIsDown(quote.jobType, quote.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+    void noQuoteIsRequestedAfterAnUnclearLookup(Quote quote) {
+        answer("GET", PARTIES, 500, SERVER_ERROR);
 
-        answer("acc-1");
-        loseAnswer("POST", QUOTES);
-        assertThat(zeebe.run(quote.jobType, quote.job("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+        isTriedAgain(quote.jobType, quote.job("MSISDN", PHONE), "HTTP 500");
+        assertThat(received()).hasSize(1);
     }
 
     @ParameterizedTest
     @EnumSource
-    void today_aQuoteFromAnUnknownBankSetsNoFailureFlag(Quote quote) {
+    void aQuoteWithoutAnAccountOrABankFailsAtOnce(Quote quote) {
+        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
         Map<String, Object> job = new HashMap<>(quote.job("MSISDN", PHONE));
-        job.put("tenantId", "nobank");
 
-        completes(quote.jobType, job, unknownBank());
-        assertThat(received()).isEmpty();
+        completes(quote.jobType, job, quote.failed("No account has this identifier"));
+        job.put("tenantId", "nobank");
+        completes(quote.jobType, job, quote.failed("Payee FSP not configured"));
+        assertThat(received()).containsExactly("greenbank GET interop:/interoperation/parties/MSISDN/" + PHONE);
     }
 
     private static void client(String client) {
@@ -231,24 +217,20 @@ class OtherStepsTest extends FineractRecording {
                 "Missing job variable payeeTenantId");
     }
 
-    /** Some workflows check partyLookupFailed, which this step doesn't set, so they go on with the payment. */
     @Test
-    void today_anUnknownPartySetsNoFailureFlag() {
-        String refusal = refusal("error.msg.interop.account.not.found");
-        answer("GET", PARTIES, 404, refusal);
+    void anUnknownPartyFailsAtOnce() {
+        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
+        completes(LOOK_UP, lookUp("MSISDN", PHONE), lookupFailed("PayerNotFound", "Payer not found"));
 
-        completes(LOOK_UP, lookUp("MSISDN", PHONE),
-                refused(refusal, "PayerNotFound", hubError("PayerNotFound", "Payer not found", refusal, "Not possible.")));
+        Map<String, Object> job = new HashMap<>(lookUp("MSISDN", PHONE));
+        job.putAll(Map.of("tenantId", "nobank", "payeeTenantId", "nobank"));
+        completes(LOOK_UP, job, lookupFailed("PayeeFspNotConfigured", "Payee FSP not configured"));
         assertThat(received()).hasSize(1);
     }
 
-    @Test
-    void today_aLookupAtAnUnknownBankSetsNoFailureFlag() {
-        Map<String, Object> job = new HashMap<>(lookUp("MSISDN", PHONE));
-        job.putAll(Map.of("tenantId", "nobank", "payeeTenantId", "nobank"));
-
-        completes(LOOK_UP, job, unknownBank());
-        assertThat(received()).isEmpty();
+    private static Map<String, Object> lookupFailed(String code, String text) {
+        return Map.of("partyLookupFailed", true, "errorCode", code, "errorInformation", hubError(code, text, text, text), "errorPayload",
+                text, "isErrorHandled", true, "fineractResponseBody", text);
     }
 
     /** The worker takes the bank's name in capitals for its own, and then finds no login for it. */
@@ -261,31 +243,16 @@ class OtherStepsTest extends FineractRecording {
         assertThat(received()).isEmpty();
     }
 
-    @Test
-    void today_aFailedLookupHasNoErrorCode() {
-        client("{}");
-        for (int status : List.of(404, 500)) {
-            answer("GET", "/clients/7", status, refusal("error.msg.client.id.invalid"));
-            completes(LOOK_UP, lookUp("MSISDN", PHONE), noCode());
-        }
-
-        answer("GET", PARTIES, 500, SERVER_ERROR);
-        assertThat(completed(LOOK_UP, lookUp("MSISDN", PHONE))).containsEntry("errorCode", null).containsEntry("isErrorHandled", true);
-    }
-
     @ParameterizedTest
-    @CsvSource({ "/interoperation/parties/.*, 502", "/interoperation/accounts/acc-1, 404", "/interoperation/accounts/acc-1, 500",
-            "/clients/7, 502" })
-    void today_aFailedLookupIsNotReported(String path, int status) {
+    @CsvSource({ "/interoperation/parties/.*", "/interoperation/accounts/acc-1", "/clients/7" })
+    void aLookupThatStaysUnclearFails(String path) {
         client("{}");
-        answer("GET", path, status, status == 502 ? GATEWAY_ERROR : refusal("error.msg.savingsaccount.id.invalid"));
+        answer("GET", path, 500, SERVER_ERROR);
+        Map<String, Object> job = lookUp("MSISDN", PHONE);
 
-        assertThat(zeebe.run(LOOK_UP, lookUp("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
-    }
-
-    @Test
-    void today_noAnswerToALookupIsNotReported() {
-        assertThat(runWhileFineractIsDown(LOOK_UP, lookUp("MSISDN", PHONE))).isEqualTo(TOLD_NOTHING);
+        isTriedAgain(LOOK_UP, job, "HTTP 500");
+        assertVariables(job, zeebe.run(LOOK_UP, job, 1, 1).completed(),
+                Map.of("partyLookupFailed", true, "errorInformation", switchError("2001", "HTTP 500")));
     }
 
     @Test

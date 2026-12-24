@@ -29,7 +29,7 @@ With `false`, a job goes one of three ways:
 |---|---|
 | **Completed in the worker with made-up values**: nothing is called, and the job succeeds | `block-funds`, `book-funds`, `release-block` (no failure flagged); `payer-local-quote-*`, `payee-quote-*` (a free quote); `payee-commit-transfer-*`; `party-lookup-local-*` (a party built from the tenant's fspId); `interop-party-registration-*` (currency TZS) |
 | **Sent to the built-in stub** | the account lookup and transfer of `payee-deposit-transfer-*`, and loan repayment |
-| **Sent to Fineract regardless** | `onus-transfer-*`, direct local quotes (`getLocalQuote`), client and account reads, and the look for an earlier deposit when a transfer of `payee-deposit-transfer-*` has expired |
+| **Sent to Fineract regardless** | `onus-transfer-*`, client and account reads, and the look for an earlier deposit when a transfer of `payee-deposit-transfer-*` has expired |
 
 **The built-in stub** is a small Fineract imitation inside the connector (`org.mifos.connector.fineractstub`). It is a development aid, not a test of anything:
 - It listens on **7070** under `/fineract` (`server.port`, `server.servlet.contextPath`), on every interface. The connector's own API is on **5000** (`camel.server-port`). Neither the image nor the Service publishes 7070, but another pod can reach it at the pod's IP unless a NetworkPolicy blocks it.
@@ -90,9 +90,15 @@ If a restart doesn't help, use this table. "Fineract says no again" means HTTP 4
 - **`inbound_transfer-mifos`** sends `fineractResponseBody` to the sender as the callback. So set it too, to a text, when you end one of its steps.
 - **A refused credit or loan repayment** must not be paid by hand, because the payer gets the money back.
 
+## Quotes, lookups and registrations
+
+These steps move no money. If Fineract says no, or doesn't know the account or the bank, the step fails the payment at once. If there is no clear answer, it is tried three times and then fails the payment too. It sets `localQuoteFailed`, `quoteFailed`, `partyLookupFailed` or `interopRegistrationFailed`, with the reason in `errorInformation`.
+
 ## Outgoing calls
 
 Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. All steps that move money use it. The on-us transfer sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
+
+`send-callback` sends the callback once, with the same time limits. It ignores `http.proxyHost` and `javax.net.ssl.keyStore` too.
 
 ## Tech stack
 

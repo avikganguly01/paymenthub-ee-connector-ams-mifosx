@@ -19,6 +19,7 @@ public final class ZeebeVariables {
     public static final String LOCAL_QUOTE_RESPONSE = "localQuoteResponse";
     public static final String PARTY_ID = "partyId";
     public static final String PARTY_ID_TYPE = "partyIdType";
+    public static final String PARTY_LOOKUP_FAILED = "partyLookupFailed";
     public static final String PAYEE_PARTY_RESPONSE = "payeePartyResponse";
     public static final String QUOTE_FAILED = "quoteFailed";
     public static final String QUOTE_SWITCH_REQUEST = "quoteSwitchRequest";
