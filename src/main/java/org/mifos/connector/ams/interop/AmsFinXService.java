@@ -41,10 +41,6 @@ public class AmsFinXService extends AmsCommonService implements AmsService {
         cxfrsUtil.sendInOut("cxfrs:bean:ams.local.interop", e, headers, null);
     }
 
-    public void getSavingsAccountDefiniton(Exchange e) {
-        throw new RuntimeException("getSavingsAccountDefiniton not implemented for FineractX");
-    }
-
     public void getSavingsAccounts(Exchange e) {
         Map<String, Object> headers = new HashMap<>();
         headers.put(CXF_TRACE_HEADER, true);
@@ -92,10 +88,5 @@ public class AmsFinXService extends AmsCommonService implements AmsService {
         headers.put(HTTP_PATH, path);
         headers.putAll(tenantService.getHeaders(e.getProperty(TENANT_ID, String.class)));
         cxfrsUtil.sendInOut("cxfrs:bean:ams.local.customer", e, headers, null);
-    }
-
-    @Override
-    public void login(Exchange e) {
-        // basic auth
     }
 }

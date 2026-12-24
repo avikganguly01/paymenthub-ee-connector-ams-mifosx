@@ -1,9 +1,13 @@
 package org.mifos.connector.ams.properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.mifos.connector.AmsConnectorApplication;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration;
@@ -68,6 +72,20 @@ class ShippedConfigBindsTest {
             assertThat(context.getStartupFailure()).as("failure for '%s'", prefix).hasStackTraceContaining("BindValidationException")
                     .hasStackTraceContaining("Binding validation errors on " + prefix);
         }));
+    }
+
+    @Test
+    void aFineractCnSetupSaysWhyItStops() {
+        for (String setting : List.of("--spring.profiles.active=bb,fincn", "--spring.profiles.active=fincn", "--ams.local.version=cn")) {
+            assertThatThrownBy(() -> new SpringApplication(AmsConnectorApplication.class).run(setting))
+                    .hasStackTraceContaining("Fineract CN is no longer supported");
+        }
+    }
+
+    @Test
+    void theOldAuthHostSettingIsHarmless() {
+        withShippedYaml().withSystemProperties("ams_local_auth_host=http://fineract").withUserConfiguration(AllRecords.class)
+                .run(context -> assertThat(context).hasNotFailed());
     }
 
     @Test

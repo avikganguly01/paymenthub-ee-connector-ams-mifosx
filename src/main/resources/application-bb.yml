@@ -6,8 +6,6 @@ ams:
       host: http://mifos.mifos.gazelle.test
     account:
       host: http://mifos.mifos.gazelle.test
-    auth:
-      host: http://mifos.mifos.gazelle.test
     tenants:
       - name: "greenbank"
         user: mifos

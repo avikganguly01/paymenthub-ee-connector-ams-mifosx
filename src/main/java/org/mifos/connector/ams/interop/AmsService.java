@@ -18,11 +18,7 @@ public interface AmsService {
 
     void repayLoan(Exchange e);
 
-    void login(Exchange e);
-
     void getSavingsAccount(Exchange e);
-
-    void getSavingsAccountDefiniton(Exchange e);
 
     void getSavingsAccounts(Exchange e);
 

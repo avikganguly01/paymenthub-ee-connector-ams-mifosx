@@ -35,8 +35,6 @@ ams:
       host:  http://mifos.mifos.gazelle.test
       base-url: /fineract-provider/api/v1
       savingsaccounts-path: ${ams.local.account.base-url}/savingsaccounts
-    auth:
-      host:  http://mifos.mifos.gazelle.test
     loan:
       host:  http://mifos.mifos.gazelle.test
       repayment-path: /fineract-provider/api/v1/interoperation/transactions/{accountNumber}/loanrepayment

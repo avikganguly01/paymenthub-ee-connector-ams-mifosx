@@ -58,7 +58,7 @@ class OnUsTransferServiceTest {
         when(tenants.getHeaders(anyString()))
                 .thenAnswer(a -> Map.of("Fineract-Platform-TenantId", a.getArgument(0), "Authorization", "Basic x"));
         AmsLocalProperties properties = new AmsLocalProperties("1.2", true, "k", "p", false, null, null,
-                new AmsLocalProperties.Account("/savingsaccounts", null, null, "http://fineract", "/fineract-provider/api/v1"), null, null);
+                new AmsLocalProperties.Account("/savingsaccounts", "http://fineract", "/fineract-provider/api/v1"), null);
         Tenant redbank = new Tenant();
         redbank.setName("redbank");
         redbank.setClosedLoop(true);

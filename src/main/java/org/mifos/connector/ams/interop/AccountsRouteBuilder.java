@@ -13,11 +13,8 @@ import org.apache.camel.LoggingLevel;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.model.dataformat.JsonLibrary;
 import org.json.JSONObject;
-import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.common.ams.dto.ClientData;
-import org.mifos.connector.common.ams.dto.Customer;
 import org.mifos.connector.common.ams.dto.InteropAccountDTO;
-import org.mifos.connector.common.ams.dto.ProductInstance;
 import org.mifos.connector.common.exception.PaymentHubError;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,8 +28,6 @@ public class AccountsRouteBuilder extends RouteBuilder {
 
     @Autowired(required = false)
     private AmsService amsService;
-    @Autowired
-    private AmsLocalProperties amsLocalProperties;
 
     @Override
     public void configure() {
@@ -74,51 +69,27 @@ public class AccountsRouteBuilder extends RouteBuilder {
                 .log(LoggingLevel.INFO, "##ams-connector-account-management-status-check: ${exchangeProperty." + PARTY_ID_TYPE + "} with value: ${exchangeProperty." + PARTY_ID + "}")
                 .to("direct:get-external-account").filter(AccountsRouteBuilder::noAccount).process(AccountsRouteBuilder::answerNoAccount).stop().end()
                 .process(amsService::getSavingsAccount)
-                .choice()
-                    .when(e -> "1.2".equals(amsLocalProperties.version()))
-                        .unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
-                        .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(InteropAccountDTO.class).getClientId()))
-                        .process(amsService::getClientImage)
-                        .process(e -> e.setProperty("client_image", e.getIn().getBody(String.class)))
-                        .process(amsService::getClient)
-                        .unmarshal().json(JsonLibrary.Jackson, ClientData.class)
-                        .process(e -> {
-                            ClientData customer = e.getIn().getBody(ClientData.class);
-                            JSONObject response = new JSONObject();
-                            JSONObject name = new JSONObject();
-                            name.put("title", "");
-                            name.put("firstName", customer.getFirstname());
-                            name.put("middleName", customer.getMiddlename());
-                            name.put("lastName", customer.getLastname());
-                            name.put("fullName", customer.getFullname());
-                            name.put("nativeName", customer.getDisplayName());
-                            response.put("name", name);
-                            response.put("lei", "");
-                            response.put("image", e.getProperty("client_image"));
-                            e.getIn().setBody(response.toString());
-                        })
-                    .endChoice()
-                    .otherwise() // cn
-                        .unmarshal().json(JsonLibrary.Jackson, ProductInstance.class)
-                            .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(ProductInstance.class).getCustomerIdentifier()))
-                        .process(amsService::getClient)
-                        .unmarshal().json(JsonLibrary.Jackson, Customer.class)
-                        .process(e -> {
-                            Customer customer = e.getIn().getBody(Customer.class);
-                            JSONObject response = new JSONObject();
-                            JSONObject name = new JSONObject();
-                            name.put("title","");
-                            name.put("firstName", "");
-                            name.put("middleName", "");
-                            name.put("lastName", customer.getSurname());
-                            name.put("fullName", customer.getGivenName());
-                            name.put("nativeName", customer.getGivenName());
-                            response.put("name", name);
-                            response.put("lei", "");
-                            e.getIn().setBody(response.toString());
-                        })
-                    .endChoice()
-                .end();
+                .unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
+                .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(InteropAccountDTO.class).getClientId()))
+                .process(amsService::getClientImage)
+                .process(e -> e.setProperty("client_image", e.getIn().getBody(String.class)))
+                .process(amsService::getClient)
+                .unmarshal().json(JsonLibrary.Jackson, ClientData.class)
+                .process(e -> {
+                    ClientData customer = e.getIn().getBody(ClientData.class);
+                    JSONObject response = new JSONObject();
+                    JSONObject name = new JSONObject();
+                    name.put("title", "");
+                    name.put("firstName", customer.getFirstname());
+                    name.put("middleName", customer.getMiddlename());
+                    name.put("lastName", customer.getLastname());
+                    name.put("fullName", customer.getFullname());
+                    name.put("nativeName", customer.getDisplayName());
+                    response.put("name", name);
+                    response.put("lei", "");
+                    response.put("image", e.getProperty("client_image"));
+                    e.getIn().setBody(response.toString());
+                });
         from("rest:GET:/ams/accounts/{IdentifierType}/{IdentifierId}/balance")
                 .id("ams-connector-account-management-balance-check")
                 .log(LoggingLevel.INFO, "## ams-connector-account-management-balance-check")

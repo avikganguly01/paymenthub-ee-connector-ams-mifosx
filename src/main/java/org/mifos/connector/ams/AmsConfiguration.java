@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.ImportResource;
 import org.springframework.context.annotation.Profile;
 
-@Profile({ "fin12", "fincn" })
+@Profile("fin12")
 @Configuration
 // @ConditionalOnExpression("${ams.local.enabled}")
 @ImportResource("classpath:endpoints.xml")

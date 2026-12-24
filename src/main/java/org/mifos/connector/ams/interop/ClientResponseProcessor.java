@@ -14,11 +14,9 @@ import java.util.Map;
 import org.apache.camel.Exchange;
 import org.apache.camel.Processor;
 import org.mifos.connector.ams.errorhandler.ErrorTranslator;
-import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.utils.Utils;
 import org.mifos.connector.common.ams.dto.ClientData;
-import org.mifos.connector.common.ams.dto.Customer;
 import org.mifos.connector.common.ams.dto.EnumOptionData;
 import org.mifos.connector.common.ams.dto.LegalForm;
 import org.mifos.connector.common.mojaloop.dto.ComplexName;
@@ -36,9 +34,6 @@ import org.springframework.stereotype.Component;
 public class ClientResponseProcessor implements Processor {
 
     private Logger logger = LoggerFactory.getLogger(this.getClass());
-
-    @Autowired
-    private AmsLocalProperties amsLocalProperties;
 
     @Autowired
     private TenantProperties tenantProperties;
@@ -67,38 +62,22 @@ public class ClientResponseProcessor implements Processor {
             Party mojaloopParty = new Party(new PartyIdInfo(IdentifierType.valueOf(partyIdType), partyId, null,
                     tenantProperties.getTenant(exchange.getProperty(TENANT_ID, String.class)).getFspId()), null, null, null);
 
-            if ("1.2".equals(amsLocalProperties.version())) {
-                ClientData client = exchange.getIn().getBody(ClientData.class);
-                EnumOptionData legalForm = client.getLegalForm();
-                if (legalForm == null
-                        || (legalForm.getValue() != null && PERSON.equals(LegalForm.valueOf(legalForm.getValue().toUpperCase())))) {
-                    PersonalInfo pi = new PersonalInfo();
-                    pi.setDateOfBirth(client.getDateOfBirth() != null ? client.getDateOfBirth().toString() : null);
-                    ComplexName cn = new ComplexName();
-                    cn.setFirstName(client.getFirstname());
-                    cn.setLastName(client.getLastname());
-                    if (client.getMiddlename() != null && client.getMiddlename().length() > 1) {
-                        cn.setMiddleName(client.getMiddlename());
-                    }
-                    pi.setComplexName(cn);
-                    mojaloopParty.setPersonalInfo(pi);
-                } else { // entity
-                    mojaloopParty.setName(client.getFullname());
+            ClientData client = exchange.getIn().getBody(ClientData.class);
+            EnumOptionData legalForm = client.getLegalForm();
+            if (legalForm == null
+                    || (legalForm.getValue() != null && PERSON.equals(LegalForm.valueOf(legalForm.getValue().toUpperCase())))) {
+                PersonalInfo pi = new PersonalInfo();
+                pi.setDateOfBirth(client.getDateOfBirth() != null ? client.getDateOfBirth().toString() : null);
+                ComplexName cn = new ComplexName();
+                cn.setFirstName(client.getFirstname());
+                cn.setLastName(client.getLastname());
+                if (client.getMiddlename() != null && client.getMiddlename().length() > 1) {
+                    cn.setMiddleName(client.getMiddlename());
                 }
-            } else { // cn
-                Customer client = exchange.getIn().getBody(Customer.class);
-                if (PERSON.equals(client.getType())) {
-                    PersonalInfo pi = new PersonalInfo();
-                    pi.setDateOfBirth(client.getDateOfBirth() != null ? client.getDateOfBirth().toString() : null);
-                    ComplexName cn = new ComplexName();
-                    cn.setFirstName(client.getGivenName());
-                    cn.setLastName(client.getSurname());
-                    cn.setMiddleName(client.getMiddleName());
-                    pi.setComplexName(cn);
-                    mojaloopParty.setPersonalInfo(pi);
-                } else {
-                    mojaloopParty.setName(client.getGivenName());
-                }
+                pi.setComplexName(cn);
+                mojaloopParty.setPersonalInfo(pi);
+            } else { // entity
+                mojaloopParty.setName(client.getFullname());
             }
 
             Map<String, Object> variables = new HashMap<>();

@@ -13,6 +13,8 @@ The connector that lets Payment Hub EE talk to the Mifos/Fineract core banking s
 - Reads account details and transaction history from the core.
 - Supports more than one tenant (financial institution) in the same running service.
 
+From this version on, only Fineract is supported. Fineract CN users stay on the version before.
+
 ## How it fits into Payment Hub EE
 
 Payment Hub EE runs payment flows as BPMN processes on Zeebe (Camunda). This connector is the bridge between that orchestration layer and the Fineract core banking backend. It runs Zeebe workers that pick up jobs from the running process (party lookup, quote, transfer, party registration) and turns them into calls to the Fineract API. The reply from Fineract is passed back into the process so the flow can continue. Without this connector, Payment Hub could route and orchestrate a payment but could not check or update accounts in the core.

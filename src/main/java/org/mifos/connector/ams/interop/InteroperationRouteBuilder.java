@@ -5,7 +5,6 @@ import static java.util.Spliterators.spliteratorUnknownSize;
 import static java.util.stream.StreamSupport.stream;
 import static org.mifos.connector.ams.camel.config.CamelProperties.CLIENT_ID;
 import static org.mifos.connector.ams.camel.config.CamelProperties.CONTINUE_PROCESSING;
-import static org.mifos.connector.ams.camel.config.CamelProperties.DEFINITON_ID;
 import static org.mifos.connector.ams.camel.config.CamelProperties.EXISTING_EXTERNAL_ACCOUNT_ID;
 import static org.mifos.connector.ams.camel.config.CamelProperties.INTEROP_ACCOUNT_TO_REGISTER;
 import static org.mifos.connector.ams.camel.config.CamelProperties.IS_ERROR_SET_MANUALLY;
@@ -45,18 +44,13 @@ import org.apache.camel.Processor;
 import org.apache.camel.model.dataformat.JsonLibrary;
 import org.json.JSONObject;
 import org.mifos.connector.ams.errorhandler.ErrorTranslator;
-import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.tenant.TenantNotExistException;
 import org.mifos.connector.ams.utils.Utils;
 import org.mifos.connector.ams.zeebe.ZeebeUtil;
 import org.mifos.connector.common.ams.dto.ClientData;
-import org.mifos.connector.common.ams.dto.Customer;
 import org.mifos.connector.common.ams.dto.InteropAccountDTO;
 import org.mifos.connector.common.ams.dto.LoanRepaymentDTO;
-import org.mifos.connector.common.ams.dto.LoginFineractCnResponseDTO;
 import org.mifos.connector.common.ams.dto.PartyFspResponseDTO;
-import org.mifos.connector.common.ams.dto.ProductDefinition;
-import org.mifos.connector.common.ams.dto.ProductInstance;
 import org.mifos.connector.common.camel.ErrorHandlerRouteBuilder;
 import org.mifos.connector.common.channel.dto.TransactionChannelRequestDTO;
 import org.mifos.connector.common.exception.PaymentHubError;
@@ -72,9 +66,6 @@ import org.springframework.stereotype.Component;
 @Component
 // @ConditionalOnExpression("${ams.local.enabled}")
 public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
-
-    @Autowired
-    private AmsLocalProperties amsLocalProperties;
 
     @Autowired
     private Processor pojoToString;
@@ -237,10 +228,6 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
                     logger.info("End of process in send-transfers-loan");
                 }).otherwise().process(transfersResponseProcessor).end();
 
-        from("direct:fincn-oauth").id("fincn-oauth")
-                .log(LoggingLevel.INFO, "Fineract CN oauth request for tenant: ${exchangeProperty." + TENANT_ID + "}")
-                .process(amsService::login).unmarshal().json(JsonLibrary.Jackson, LoginFineractCnResponseDTO.class);
-
         // @formatter:off
         from("direct:get-party")
                 .id("get-party")
@@ -253,20 +240,10 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
                 .process(clientResponseProcessor)
                 .otherwise()
                 .process(amsService::getSavingsAccount)
-                .choice()
-                    .when(e -> "1.2".equals(amsLocalProperties.version()))
-                        .unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
-                        .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(InteropAccountDTO.class).getClientId()))
-                        .process(amsService::getClient)
-                        .unmarshal().json(JsonLibrary.Jackson, ClientData.class)
-                    .endChoice()
-                    .otherwise() // cn
-                        .unmarshal().json(JsonLibrary.Jackson, ProductInstance.class)
-                        .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(ProductInstance.class).getCustomerIdentifier()))
-                        .process(amsService::getClient)
-                        .unmarshal().json(JsonLibrary.Jackson, Customer.class)
-                    .endChoice()
-                .end()
+                .unmarshal().json(JsonLibrary.Jackson, InteropAccountDTO.class)
+                .process(e -> e.setProperty(CLIENT_ID, e.getIn().getBody(InteropAccountDTO.class).getClientId()))
+                .process(amsService::getClient)
+                .unmarshal().json(JsonLibrary.Jackson, ClientData.class)
                 .process(clientResponseProcessor);
         // @formatter:on
 
@@ -274,14 +251,7 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
         from("direct:register-party")
                 .id("register-party")
                 .log(LoggingLevel.INFO, "Register party with type: ${exchangeProperty." + PARTY_ID_TYPE + "} identifier: ${exchangeProperty." + PARTY_ID + "} account ${exchangeProperty." + ACCOUNT + "}")
-                .choice()
-                    .when(e -> "1.2".equals(amsLocalProperties.version()))
-                        .to("direct:register-party-finx")
-                    .endChoice()
-                    .otherwise()
-                        .to("direct:register-party-fincn")
-                    .endChoice()
-                .end();
+                .to("direct:register-party-finx");
 
         from("direct:register-party-finx")
                 .process(amsService::getSavingsAccounts)
@@ -321,34 +291,6 @@ public class InteroperationRouteBuilder extends ErrorHandlerRouteBuilder {
                     .endChoice()
                 .end();
 
-        from("direct:register-party-fincn")
-                .process(e -> e.setProperty(ACCOUNT_ID, e.getProperty(ACCOUNT)))
-                .process(amsService::getSavingsAccount)
-                .setProperty(CONTINUE_PROCESSING, constant(true))
-                .process(interopPartyResponseProcessor)
-                .unmarshal().json(JsonLibrary.Jackson, ProductInstance.class)
-                .process(e -> e.setProperty(DEFINITON_ID, e.getIn().getBody(ProductInstance.class).getProductIdentifier()))
-                .process(amsService::getSavingsAccountDefiniton)
-                .process(interopPartyResponseProcessor)
-                .unmarshal().json(JsonLibrary.Jackson, ProductDefinition.class)
-                .process(e -> e.setProperty(ACCOUNT_CURRENCY, e.getIn().getBody(ProductDefinition.class).getCurrency().getCode()))
-                .setProperty(INTEROP_ACCOUNT_TO_REGISTER, simple("${exchangeProperty." + ACCOUNT_ID + "}"))
-                .to("direct:get-external-account")
-                .choice()
-                    .when(e -> e.getProperty(EXTERNAL_ACCOUNT_ID) == null) // identifier not registered to any account
-                        .setProperty(CONTINUE_PROCESSING, constant(false))
-                        .to("direct:add-interop-identifier-to-account")
-                    .endChoice()
-                    .when(e -> !e.getProperty(EXTERNAL_ACCOUNT_ID, String.class).equals(e.getProperty(ACCOUNT_ID, String.class))) // identifier registered to other account
-                        .to("direct:remove-interop-identifier-from-account")
-                        .setProperty(CONTINUE_PROCESSING, constant(false))
-                        .to("direct:add-interop-identifier-to-account")
-                    .endChoice()
-                    .otherwise() // identifier already registered to the account
-                        .setProperty(CONTINUE_PROCESSING, constant(false))
-                        .process(interopPartyResponseProcessor)
-                    .endChoice()
-                .end();
         // @formatter:on
 
         from("direct:add-interop-identifier-to-account").id("add-interop-identifier-to-account").process(e -> {
