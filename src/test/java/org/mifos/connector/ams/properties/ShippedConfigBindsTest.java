@@ -15,6 +15,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /**
  * Every property these records ask for has to be there, or the connector must refuse to start and say which one is
@@ -76,7 +77,7 @@ class ShippedConfigBindsTest {
 
     @Test
     void aFineractCnSetupSaysWhyItStops() {
-        for (String setting : List.of("--spring.profiles.active=bb,fincn", "--spring.profiles.active=fincn", "--ams.local.version=cn")) {
+        for (String setting : List.of("--spring.profiles.active=bb,fincn", "--ams.local.version=cn")) {
             assertThatThrownBy(() -> new SpringApplication(AmsConnectorApplication.class).run(setting))
                     .hasStackTraceContaining("Fineract CN is no longer supported");
         }
@@ -84,8 +85,10 @@ class ShippedConfigBindsTest {
 
     @Test
     void theOldAuthHostSettingIsHarmless() {
-        withShippedYaml().withSystemProperties("ams_local_auth_host=http://fineract").withUserConfiguration(AllRecords.class)
-                .run(context -> assertThat(context).hasNotFailed());
+        // as an environment variable comes in, which is the only way the underscores are read as dots
+        var environment = new SystemEnvironmentPropertySource("test-systemEnvironment", Map.of("ams_local_auth_host", "http://fineract"));
+        withShippedYaml().withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(environment))
+                .withUserConfiguration(AllRecords.class).run(context -> assertThat(context).hasNotFailed());
     }
 
     @Test

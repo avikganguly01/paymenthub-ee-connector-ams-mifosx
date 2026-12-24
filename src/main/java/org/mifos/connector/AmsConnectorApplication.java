@@ -32,7 +32,8 @@ public class AmsConnectorApplication {
             String version = environment.getProperty("ams.local.version");
             if (environment.matchesProfiles("fincn") || (version != null && !"1.2".equals(version))) {
                 throw new IllegalStateException(
-                        "Fineract CN is no longer supported: remove the fincn profile, and leave ams.local.version at 1.2");
+                        "Fineract CN is no longer supported: remove the fincn profile, and leave ams.local.version at 1.2 (it is \""
+                                + version + "\")");
             }
         };
     }
