@@ -88,6 +88,8 @@ dependencies {
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.junit.jupiter:junit-jupiter-api'
     testImplementation 'org.junit.jupiter:junit-jupiter-engine'
+    testImplementation(testFixtures('org.mifos:paymenthub-ee-core:2.0.0-SNAPSHOT'))
+    testImplementation 'org.wiremock:wiremock-standalone:3.13.1'
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     implementation 'org.springframework:spring-web'
