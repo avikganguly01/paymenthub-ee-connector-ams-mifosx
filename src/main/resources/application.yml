@@ -18,6 +18,7 @@ zeebe:
 
 ams:
  local:
+   # true: Fineract's certificate and host name are checked. See the README, "Outgoing calls".
    server-cert-check: false
    # false: most workers complete with made-up values, and lookups, transfers and loan repayments go to the
    # built-in Fineract stub on 7070, which moves no money. A development aid only: see the README, "Running without

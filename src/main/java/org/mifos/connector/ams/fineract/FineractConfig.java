@@ -16,6 +16,7 @@ import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.webclient.RestClients;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
@@ -25,7 +26,12 @@ class FineractConfig {
 
     @Bean
     RestClient fineractHttp(AmsLocalProperties ams) throws GeneralSecurityException, IOException {
-        return RestClients.builder(tls(ams), false).build();
+        if (!ams.serverCertCheck()) {
+            // here and not in client(), so that it is said once
+            LoggerFactory.getLogger(FineractConfig.class).warn(
+                    "Certificates and host names of Fineract are not checked. Set ams.local.server-cert-check to true to check them.");
+        }
+        return client(ams);
     }
 
     /**
@@ -35,7 +41,11 @@ class FineractConfig {
     @Bean(defaultCandidate = false)
     FineractClient fineractForPaths(TenantService tenants, AmsLocalProperties ams, MockServiceProperties stub, ObjectMapper json)
             throws GeneralSecurityException, IOException {
-        return new FineractClient(RestClients.builder(tls(ams), false).build(), tenants, ams, stub, json);
+        return new FineractClient(client(ams), tenants, ams, stub, json);
+    }
+
+    private static RestClient client(AmsLocalProperties ams) throws GeneralSecurityException, IOException {
+        return RestClients.builder(tls(ams), ams.serverCertCheck()).build();
     }
 
     /** The keystore holds our own certificate, and with server-cert-check also certificates we trust besides Java's. */

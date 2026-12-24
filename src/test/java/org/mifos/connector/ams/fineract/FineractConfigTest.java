@@ -12,10 +12,14 @@ import java.nio.file.Path;
 import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.io.TempDir;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
-/** Fineract asks for our certificate here, and its own is made out to another host name. */
+/** Fineract asks for our certificate here. Both certificates are made out to localhost. */
+@ExtendWith(OutputCaptureExtension.class)
 class FineractConfigTest {
 
     @TempDir
@@ -25,7 +29,8 @@ class FineractConfigTest {
     static void makeCertificates() throws Exception {
         for (String owner : new String[] { "ours", "other" }) {
             new ProcessBuilder(System.getProperty("java.home") + "/bin/keytool", "-genkeypair", "-keyalg", "RSA", "-dname",
-                    "CN=" + owner + ".test", "-storepass", "changeit", "-keystore", keystore(owner)).start().waitFor();
+                    "CN=" + owner + ".test", "-ext", "SAN=dns:localhost", "-storepass", "changeit", "-keystore", keystore(owner)).start()
+                    .waitFor();
         }
     }
 
@@ -33,17 +38,23 @@ class FineractConfigTest {
         return folder.resolve(owner + ".p12").toString();
     }
 
+    private static AmsLocalProperties ams(boolean serverCertCheck) {
+        return new AmsLocalProperties("1.2", true, keystore("ours"), "changeit", serverCertCheck, null, null, null, null);
+    }
+
     private static String call(String fineractsKeystore, boolean serverCertCheck) throws Exception {
+        return call(fineractsKeystore, serverCertCheck, "localhost");
+    }
+
+    private static String call(String fineractsKeystore, boolean serverCertCheck, String host) throws Exception {
         WireMockServer fineract = new WireMockServer(options().dynamicPort().dynamicHttpsPort().keystorePath(keystore(fineractsKeystore))
                 .keystorePassword("changeit").keyManagerPassword("changeit").needClientAuth(true).trustStorePath(keystore("ours"))
                 .trustStorePassword("changeit"));
         fineract.stubFor(get(anyUrl()).willReturn(ok("hello")));
         fineract.start();
         try {
-            return new FineractConfig()
-                    .fineractHttp(
-                            new AmsLocalProperties("1.2", true, keystore("ours"), "changeit", serverCertCheck, null, null, null, null))
-                    .get().uri("https://localhost:" + fineract.httpsPort()).retrieve().body(String.class);
+            return new FineractConfig().fineractHttp(ams(serverCertCheck)).get().uri("https://" + host + ":" + fineract.httpsPort())
+                    .retrieve().body(String.class);
         } finally {
             fineract.stop();
         }
@@ -58,6 +69,22 @@ class FineractConfigTest {
     void anyOtherIsTrustedOnlyWithoutTheCheck() throws Exception {
         assertThat(call("other", false)).isEqualTo("hello");
         assertThatThrownBy(() -> call("other", true)).hasCauseInstanceOf(SSLException.class);
+    }
+
+    @Test
+    void aKnownCertificateForAnotherHostNameIsTrustedOnlyWithoutTheCheck() throws Exception {
+        assertThat(call("ours", false, "127.0.0.1")).isEqualTo("hello");
+        assertThatThrownBy(() -> call("ours", true, "127.0.0.1")).hasCauseInstanceOf(SSLException.class);
+    }
+
+    @Test
+    void aMissingCheckIsWarnedAboutOnce(CapturedOutput log) throws Exception {
+        new FineractConfig().fineractHttp(ams(true));
+        assertThat(log).doesNotContain("server-cert-check");
+        new FineractConfig().fineractHttp(ams(false));
+        new FineractConfig().fineractForPaths(null, ams(false), null, null);
+        assertThat(log.getAll().lines().filter(line -> line.contains("server-cert-check"))).singleElement().asString().contains("WARN")
+                .doesNotContain("changeit", "ours.p12");
     }
 
     @Test

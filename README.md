@@ -138,6 +138,10 @@ A registration that fails can leave the identifier removed from its old account.
 
 ## Outgoing calls
 
+**If you set `ams.local.server-cert-check` to `true`:** the host name is now checked too. Before, only the certificate was. If Fineract's certificate is made out to another name than the one in the address you use for Fineract, calls now fail. Use a certificate whose subject alternative name fits the address, or an address that fits the certificate. Until then the request isn't sent, and it counts as "no answer". A step that moves money is tried three times and then stops for a person. A quote, lookup or registration is tried three times and then fails. An account path answers as described in "Ports and paths".
+
+With `false`, the default, neither is checked, and the connector says so in a warning when it starts. With `true`, a certificate must come from Java's list or from the key store in `ams.local.keystore-path`. The on-us transfer always checks both, against Java's list only.
+
 Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. All steps that move money use it. The on-us transfer sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
 
 At most 20 calls to a Fineract host run at a time for the job workers, 20 for the account and batch paths, and 20 for on-us transfers. Further calls wait. One that gets no connection within 30 seconds (on-us transfers: the read timeout) isn't sent and counts as "no answer", so a job is tried again and an account path answers as described in "Ports and paths".
