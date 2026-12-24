@@ -36,7 +36,9 @@ class FineractErrorsTest {
             "error.msg.loan.application.repayment.date.on.non.working.day",
             "error.msg.loan.repayment.or.waiver.cannot.be.made.before.last.transaction.date",
             "error.msg.loan.transaction.cannot.be.a.future.date", "error.msg.loan.transaction.cannot.be.before.disbursement.date",
-            "error.msg.loan.must.be.active.fully.paid.or.overpaid" })
+            "error.msg.loan.must.be.active.fully.paid.or.overpaid",
+            "error.msg.loan.repayment.or.waiver.cannot.be.made.before.client.transfer.date",
+            "error.msg.loan.transaction.cant.be.created.because.later.charge.refund.exists" })
     void aKnownCodeIsARefusalWithThreeStatusesOnly(String code) {
         for (int status : new int[] { 400, 403, 404 }) {
             assertThat(FineractErrors.isRefusal(answerWithCode(status, code))).as("%s", status).isTrue();

@@ -33,7 +33,9 @@ public final class FineractErrors {
             "error.msg.loan.must.be.active.fully.paid.or.overpaid", "error.msg.loan.application.repayment.date.on.holiday",
             "error.msg.loan.application.repayment.date.on.non.working.day", "error.msg.loan.transaction.cannot.be.a.future.date",
             "error.msg.loan.transaction.cannot.be.before.disbursement.date",
-            "error.msg.loan.repayment.or.waiver.cannot.be.made.before.last.transaction.date");
+            "error.msg.loan.repayment.or.waiver.cannot.be.made.before.last.transaction.date",
+            "error.msg.loan.repayment.or.waiver.cannot.be.made.before.client.transfer.date",
+            "error.msg.loan.transaction.cant.be.created.because.later.charge.refund.exists");
     private static final List<String> REFUSALS_START_WITH = List.of("validation.msg.", "error.msg.currency.currencyCode");
     private static final List<String> REFUSALS_CONTAIN = List.of(TOO_LITTLE_MONEY, "not.active", "inactive", "blocked", "closed");
 

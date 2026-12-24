@@ -29,7 +29,7 @@ With `false`, a job goes one of three ways:
 |---|---|
 | **Completed in the worker with made-up values**: nothing is called, and the job succeeds | `block-funds`, `book-funds`, `release-block` (no failure flagged); `payer-local-quote-*`, `payee-quote-*` (a free quote); `payee-commit-transfer-*`; `party-lookup-local-*` (a party built from the tenant's fspId); `interop-party-registration-*` (currency TZS) |
 | **Sent to the built-in stub** | the account lookup and transfer of `payee-deposit-transfer-*`, and loan repayment |
-| **Sent to Fineract regardless** | `onus-transfer-*`, direct local quotes (`getLocalQuote`), and client and account reads |
+| **Sent to Fineract regardless** | `onus-transfer-*`, direct local quotes (`getLocalQuote`), client and account reads, and the look for an earlier deposit when a transfer of `payee-deposit-transfer-*` has expired |
 
 **The built-in stub** is a small Fineract imitation inside the connector (`org.mifos.connector.fineractstub`). It is a development aid, not a test of anything:
 - It listens on **7070** under `/fineract` (`server.port`, `server.servlet.contextPath`), on every interface. The connector's own API is on **5000** (`camel.server-port`). Neither the image nor the Service publishes 7070, but another pod can reach it at the pod's IP unless a NetworkPolicy blocks it.
@@ -57,24 +57,37 @@ The transfer code of a credit is the `transferId` in `switchTransferRequest`. Wi
 
 Fineract stores failures under their key too. After a conflict with another posting, the connector goes on with `<key>#2` and so on, up to `<key>#20`. For a hold, booking, release or credit it does the same after any other stored failure, so a workflow that runs a refused step again makes a new attempt. Only "already held" and "already booked" stay the answer. Before `FineractClient` leaves a stored failure behind in this way, it waits 5 seconds and asks for it once more, because Fineract may still be running the request again. It does so once per call.
 
-Each conflict and each failure that Fineract has stored uses up a key. Once `#20` has failed too, its answer stays and a restart no longer helps. Then do the step by hand in Fineract as described below, and end it by hand in the workflow.
+Each conflict and each failure that Fineract has stored uses up a key. Once `#20` has failed too, its answer stays and a restart no longer helps. Then use the table below.
 
-Before you restart a step that stopped:
-- **On-us transfer:** first look in the payer's account for `Payment Hub on-us payment <transactionId>`. The step looks at the bank as it is now before it asks Fineract with the key. If the payee's identifier or account was removed or closed after a try whose answer was lost, the payment is refused or sent through the switch although it was paid.
-- **No answer, HTTP 502 or 503:** a restart sends the same key, so nothing is booked twice, apart from the on-us case above.
-- **"This waits for approval in Fineract":** nothing has moved yet. Approve it there and then restart the step, and it gets the result. A restart before the approval gets HTTP 425. After a rejection every restart gets it, so cancel the workflow and send the payment again as a new one.
-- **A hold (`block-funds`) that keeps failing, or "Fineract already has a hold for this payment":** if the payer's account in Fineract has the hold, release it there. Then cancel the old workflow and send the payment again as a new one.
-- **A booking (`book-funds`) that keeps failing:** never send the payment again, because the payee already has the money. Fix the cause and restart. If that doesn't help, look at the account that has the hold. Only if it has no withdrawal under the transfer code yet, release the hold in Fineract and withdraw the payment's `amount` there (with a fee or commission the hold is a different sum). Give the withdrawal a payment type, the transfer code as receipt number and `INTEROPERATION` as routing code. Check both before you restart: with a typing mistake the restart takes the money again. The restart then ends as done. If it still fails, end the step by hand as done.
-- **A release (`release-block`) that keeps failing:** release the hold in Fineract. A restart then ends as done. If it still fails, end the step by hand as done.
-- **A credit (`payee-commit-transfer`, `payee-deposit-transfer`) that keeps failing:** the payee may have the money already. Fix the cause and restart: the step finds an earlier credit and ends as done. If that doesn't help, look at the payee's account.
-  - It has a deposit under the transfer code: end the step by hand as done (`transferCreateFailed` is `false`).
-  - It has none, and the `expiration` in `switchTransferRequest` has passed: never pay by hand, because the payer gets the money back. End the step by hand as failed (`transferCreateFailed` is `true`).
-  - It has none, and the transfer hasn't expired: deposit the `amount` in Fineract, with a payment type, the transfer code as receipt number and `INTEROPERATION` as routing code. Check both before you restart: with a typing mistake the restart pays again. The restart then ends as done. If it still fails, end the step by hand as done.
-- **A credit or loan repayment that was refused:** don't pay by hand. The payment has been reported as failed, and the payer gets the money back.
-- **"The loan is closed or unknown":** Fineract looks for open loans only, so an earlier try may have paid the loan off. Look in the loan for a repayment with this amount and date. If it is there, end the step by hand as done, because every restart gets the same answer.
-- **HTTP 400, 403, 409 or 500 that comes back after a restart of a loan repayment or an on-us transfer:** Fineract has probably stored it, and then it won't change. Check in Fineract that nothing was booked, and then send the payment again as a new one.
-- **HTTP 425:** Fineract is still working on the first request, so a later restart gets the result. If it never stops answering 425, Fineract ended before it could store the result, and the money may have moved. Check there.
-- **An old payment:** Fineract's job "Purge Processed Commands" deletes stored successes after `purge-processed-commands-older-than-days`. After that, a restarted loan repayment or on-us transfer is paid again. Check in Fineract first.
+### When a step has stopped
+
+Fix the cause and restart the step. It sends the same key, so nothing is paid twice. Only in two cases look in Fineract before you restart:
+- **On-us transfer:** see the table.
+- **Loan repayment older than Fineract's `purge-processed-commands-older-than-days`:** its stored answer is deleted, so a restart pays it again.
+
+Two errors need patience, not the table:
+- **HTTP 425:** Fineract is still working on the first request. Restart later. Only if it never stops, Fineract ended before it could store the result. Then use the table.
+- **"This waits for approval in Fineract":** nothing has moved yet. Approve it there and restart. Only after a rejection use the table, because a restart then gets HTTP 425 for good.
+
+If a restart doesn't help:
+
+| Step | What to do |
+|---|---|
+| `onus-transfer` | Does the payer's account have the entry `Payment Hub on-us payment <transactionId>`?<br>**Yes:** end the step as done. If the payee's account was closed since, a restart would refuse the payment or send it through the switch.<br>**No:** restart. If the same HTTP status comes back, cancel the workflow and send a new payment. |
+| `block-funds` | Release the hold if the payer's account has it. Cancel the workflow and send a new payment. |
+| `book-funds` | Never send a new payment, because the payee has the money. Does the account with the hold have a withdrawal under the transfer code?<br>**Yes:** end the step as done.<br>**No:** release the hold, withdraw the payment's `amount` by hand (the hold can differ by a fee), and restart. |
+| `release-block` | Release the hold and restart. |
+| `payee-commit-transfer`, `payee-deposit-transfer` | Stop here if the `expiration` in `switchTransferRequest` has passed: the payer may get the money back, and a restart settles it. Otherwise, does the payee's account have a deposit under the transfer code?<br>**Yes:** end the step as done.<br>**No:** deposit the `amount` by hand and restart. |
+| the same, with "The transfer has expired, but the payee has the money" | Look up the transfer in the switch itself. Some versions answer every query with `COMMITTED`.<br>**The payer got the money back:** undo the deposit in Fineract and restart. The step then refuses the transfer.<br>**The switch still holds the transfer:** end the step as done. The workflow then tells the switch. Check that it commits. |
+| `payee-loan-transfer`, with "The loan is closed or unknown", or the same HTTP status after a restart | Does the loan have a repayment of this amount on the `requestedDate`? Two equal ones on one day can't be told apart, so check that it doesn't belong to another payment.<br>**Yes:** end the step as done.<br>**No:** nothing was paid. End the step as failed. The sender has to pay again. |
+
+- **Transfer code:** the receipt number of the entry. If Fineract has no payment type that isn't cash, our entries don't show it. Then look for the amount and the date.
+- **By hand:** give the entry a payment type, the transfer code as receipt number and `INTEROPERATION` as routing code. Check both before you restart, because with a typing mistake the money moves again. If the restart fails although the money has moved, end the step as done.
+- **Undo:** use Fineract's "undo". Its "reverse" adds an entry that looks like our deposit. If the transfer hasn't expired, don't restart after an undo: Fineract still knows the transfer code, so the step ends as done although the payee has nothing.
+- **End as done:** complete the step in the workflow with `onUsTransferFailed` (on-us), `transferReleaseFailed` (release) or `transferCreateFailed` (all others) set to `false`.
+- **End as failed:** complete it with `transferCreateFailed` set to `true`, and the reason in `errorCode` and `errorInformation`.
+- **`inbound_transfer-mifos`** sends `fineractResponseBody` to the sender as the callback. So set it too, to a text, whenever you end a step of this workflow.
+- **A refused credit or loan repayment** must not be paid by hand, because the payer gets the money back.
 
 ## Outgoing calls
 

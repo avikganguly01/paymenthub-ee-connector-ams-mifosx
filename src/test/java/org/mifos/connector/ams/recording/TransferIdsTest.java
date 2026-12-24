@@ -8,9 +8,8 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.NullSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.ams.recording.MoneyStepsTest.Step;
 
 /** Fineract recognises a second try of a payment step by its ID. */
@@ -75,13 +74,13 @@ class TransferIdsTest extends FineractRecording {
     }
 
     @ParameterizedTest
-    @NullSource
-    @ValueSource(strings = " ")
-    void aLoanRepaymentWithoutATransactionIdStopsForAPerson(String transactionId) {
+    @CsvSource({ ", Zeebe variable 'transactionId' is missing",
+            "' ', 'A payment has no ID, so Fineract couldn''t tell a repeat of it from another payment'" })
+    void aLoanRepaymentWithoutATransactionIdStopsForAPerson(String transactionId, String message) {
         Map<String, Object> job = Step.LOAN.job("MSISDN", PHONE);
         job.put("transactionId", transactionId);
 
-        stopsForAPerson(Step.LOAN.jobType, job, "Missing job variable transactionId");
+        stopsForAPerson(Step.LOAN.jobType, job, message);
     }
 
     @Test

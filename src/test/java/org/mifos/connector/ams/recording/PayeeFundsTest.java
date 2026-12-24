@@ -1,6 +1,9 @@
 package org.mifos.connector.ams.recording;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.http.Fault;
@@ -82,11 +85,26 @@ class PayeeFundsTest extends FineractRecording {
 
     @ParameterizedTest
     @EnumSource(names = { "COMMIT", "DEPOSIT" })
-    void anExpiredTransferThatWasCreditedIsDone(Step step) {
+    void anExpiredTransferThatWasCreditedStopsForAPerson(Step step) {
         answerWithDeposits("{\"transactionType\":{\"id\":1},\"paymentDetailData\":{\"receiptNumber\":\"switch-1\"}}");
-        answer("POST", MONEY, 403, refusal(ALREADY_CREDITED));
 
-        assertThat(completed(step.jobType, job(step, "2026-01-01T00:00:00Z"))).containsEntry("transferCreateFailed", false);
+        Outcome outcome = zeebe.run(step.jobType, job(step, "2026-01-01T00:00:00Z"));
+
+        assertThat(outcome.completed()).isNull();
+        assertThat(outcome.retriesLeft()).isZero();
+        assertThat(outcome.message()).startsWith("The transfer has expired, but the payee has the money.");
+        assertThat(received()).noneMatch(request -> request.contains("POST"));
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = { "COMMIT", "DEPOSIT" })
+    void aTransferThatExpiresDuringTheLookupIsNotCredited(Step step) {
+        answerWithDeposits("");
+        FINERACT.stubFor(get(urlPathMatching(".*" + PARTIES)).willReturn(okJson("{\"accountId\":\"acc-1\"}").withFixedDelay(800)));
+
+        assertThat(completed(step.jobType, job(step, Instant.now().plusMillis(500).toString()))).containsEntry("errorCode",
+                "TransferExpired");
+        assertThat(received()).noneMatch(request -> request.contains("POST"));
     }
 
     @ParameterizedTest

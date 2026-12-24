@@ -68,23 +68,26 @@ public class PayeeFunds {
             throws JsonProcessingException {
         String code = PayeeTransferCode.of(variables, json).orElseThrow(() -> new CannotRetryException(
                 "No transfer code: " + SWITCH_TRANSFER_REQUEST + " has no transferId, or transactionId is missing"));
-        boolean expired = hasExpired(variables);
+        Instant expiration = expiration(variables);
         TransferFspRequestDTO credit = transfers.request(variables, requiredAsText(variables, transactionIdName), code, payee, PAYEE);
         String tenant = requiredText(variables, TENANT_ID);
-        // an earlier try may have paid before the transfer expired; then Fineract only repeats its answer
-        if (expired && !fineract.hasDeposit(tenant, credit.getAccountId(), code)) {
+        if (expiration.isBefore(Instant.now())) { // not earlier, because the lookup takes time too
+            if (fineract.hasDeposit(tenant, credit.getAccountId(), code)) {
+                throw new CannotRetryException(
+                        "The transfer has expired, but the payee has the money. Ask the switch whether the payer paid.");
+            }
             throw Transfers.refused(PaymentHubError.TransferExpired);
         }
         return result.done(CREATE, code, transfers.create(tenant, credit));
     }
 
-    /** After that time the switch gives the payer the money back. */
+    /** After that time the switch can give the payer the money back. */
     @SuppressWarnings("checkstyle:AvoidHidingCauseException") // ours names the variable
-    private boolean hasExpired(Map<String, Object> variables) throws JsonProcessingException {
+    private Instant expiration(Map<String, Object> variables) throws JsonProcessingException {
         Object request = variables.get(SWITCH_TRANSFER_REQUEST);
         String expiration = request == null ? null : json.readTree((String) request).path("expiration").asText(null);
         try {
-            return expiration != null && ISO_DATE_TIME.withZone(UTC).parse(expiration, Instant::from).isBefore(Instant.now());
+            return expiration == null ? Instant.MAX : ISO_DATE_TIME.withZone(UTC).parse(expiration, Instant::from);
         } catch (DateTimeParseException unreadable) {
             throw new CannotRetryException("The expiration in " + SWITCH_TRANSFER_REQUEST + " can't be read");
         }
@@ -92,15 +95,12 @@ public class PayeeFunds {
 
     @SuppressWarnings("checkstyle:AvoidHidingCauseException") // it says no more than ours
     public Map<String, Object> repayLoan(Map<String, Object> variables) throws JsonProcessingException {
-        Object transactionId = variables.get(TRANSACTION_ID);
-        if (transactionId == null || transactionId.toString().isBlank()) {
-            throw new CannotRetryException("Missing job variable transactionId");
-        }
         LoanRepaymentDTO repayment = new LoanRepaymentDTO(requiredAsText(variables, REQUESTED_DATE), null,
                 channelRequest(variables).getAmount().getAmountDecimal().toString(), "en", "dd MMMM yyyy");
         try {
-            return result.done(CREATE, null, fineract.repayLoan(requiredText(variables, ACCOUNT_HOLDING_INSTITUTION_ID),
-                    requiredAsText(variables, ACCOUNT_NUMBER), json.writeValueAsString(repayment), transactionId.toString()));
+            return result.done(CREATE, null,
+                    fineract.repayLoan(requiredText(variables, ACCOUNT_HOLDING_INSTITUTION_ID), requiredAsText(variables, ACCOUNT_NUMBER),
+                            json.writeValueAsString(repayment), requiredAsText(variables, TRANSACTION_ID)));
         } catch (TenantNotExistException unknownBank) {
             throw Transfers.refused(PaymentHubError.PayeeFspNotConfigured);
         }
