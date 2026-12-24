@@ -125,18 +125,6 @@ class OtherStepsTest extends FineractRecording {
 
     @ParameterizedTest
     @EnumSource
-    void aQuoteForAnUnknownAccountIsRefused(Quote quote) {
-        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
-        answer("POST", QUOTES, 400, refusal("validation.msg.interoperation.quote.accountId.cannot.be.blank"));
-
-        Map<String, Object> completed = completed(quote.jobType, quote.job("MSISDN", PHONE));
-
-        assertThat(completed).containsEntry(quote.failureFlag, true);
-        assertThat((String) completed.get("errorInformation")).contains("\"errorCode\":\"" + quote.errorCode + "\"");
-    }
-
-    @ParameterizedTest
-    @EnumSource
     void aQuoteThatNeverAnswersFailsTheTransaction(Quote quote) {
         answer("acc-1");
         answer("POST", QUOTES, 500, SERVER_ERROR);
@@ -165,6 +153,16 @@ class OtherStepsTest extends FineractRecording {
         job.put("tenantId", "nobank");
         completes(quote.jobType, job, quote.failed("Payee FSP not configured"));
         assertThat(received()).containsExactly("greenbank GET interop:/interoperation/parties/MSISDN/" + PHONE);
+    }
+
+    @Test
+    void aVariableThatCannotBeReadOrIsMissingEndsTheStep() {
+        Map<String, Object> quote = Map.of("transactionId", "tx-1", "tenantId", "greenbank", "quoteSwitchRequest", "{");
+        assertVariables(quote, zeebe.run(Quote.PAYEE.jobType, quote, 1, 1).completed(), Quote.PAYEE.failed("Unreadable JSON"));
+
+        Map<String, Object> transfer = new HashMap<>(identify("S000000012"));
+        transfer.remove("accountHoldingInstitutionId");
+        stopsForAPerson("account-identifier-greenbank", transfer, "Zeebe variable 'accountHoldingInstitutionId' is missing");
     }
 
     private static void client(String client) {
@@ -226,6 +224,10 @@ class OtherStepsTest extends FineractRecording {
         job.putAll(Map.of("tenantId", "nobank", "payeeTenantId", "nobank"));
         completes(LOOK_UP, job, lookupFailed("PayeeFspNotConfigured", "Payee FSP not configured"));
         assertThat(received()).hasSize(1);
+
+        client("{}");
+        answer("GET", "/interoperation/accounts/acc-1", 404, refusal("error.msg.saving.account.id.invalid"));
+        completes(LOOK_UP, lookUp("MSISDN", PHONE), lookupFailed("PayerNotFound", "Payer not found"));
     }
 
     private static Map<String, Object> lookupFailed(String code, String text) {

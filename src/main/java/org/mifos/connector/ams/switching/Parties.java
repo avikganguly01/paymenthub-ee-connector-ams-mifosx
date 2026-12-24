@@ -85,10 +85,12 @@ public class Parties {
             return found(tenant, idType, id, named(client));
         } catch (TenantNotExistException unknownBank) {
             return refused(PaymentHubError.PayeeFspNotConfigured);
+        } catch (FineractRefusedException refusal) {
+            return refused(PaymentHubError.PayerNotFound);
         }
     }
 
-    /** For a lookup that got no clear answer, or a refusal after the party was found. */
+    /** For a lookup that got no clear answer. */
     public Map<String, Object> lookupFailed(Map<String, Object> variables) {
         return Map.of(PARTY_LOOKUP_FAILED, true, ERROR_INFORMATION, serverError((String) variables.get(ERROR_INFORMATION)));
     }

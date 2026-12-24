@@ -3,6 +3,7 @@ package org.mifos.connector.ams.switching;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.CALLBACK_SUCCESS;
 import static org.mifos.connector.ams.zeebe.ZeebeVariables.FINERACT_RESPONSE_BODY;
+import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSACTION_ID;
 
 import java.util.Map;
 import org.mifos.connector.common.webclient.RestClients;
@@ -22,12 +23,14 @@ public class Callbacks {
 
     /** Sent once. The workflow decides what to do after a failure. */
     public Map<String, Object> send(Map<String, Object> variables) {
-        return Map.of(CALLBACK_SUCCESS, String.valueOf(sent(variables.get("X-CallbackURL"), variables.get(FINERACT_RESPONSE_BODY))));
+        return Map.of(CALLBACK_SUCCESS, String.valueOf(sent(variables)));
     }
 
-    private boolean sent(Object url, Object body) {
+    private boolean sent(Map<String, Object> variables) {
+        Object url = variables.get("X-CallbackURL");
+        Object body = variables.get(FINERACT_RESPONSE_BODY);
         if (url == null) {
-            logger.warn("No callback sent: there is no X-CallbackURL");
+            logger.warn("No callback sent for transaction {}: there is no X-CallbackURL", variables.get(TRANSACTION_ID));
             return false;
         }
         try {
@@ -40,7 +43,7 @@ public class Callbacks {
             return true;
         } catch (RuntimeException failure) {
             // not the message, which holds the address
-            logger.warn("Callback failed: {}", failure.getClass().getSimpleName());
+            logger.warn("Callback for transaction {} failed: {}", variables.get(TRANSACTION_ID), failure.getClass().getSimpleName());
             return false;
         }
     }

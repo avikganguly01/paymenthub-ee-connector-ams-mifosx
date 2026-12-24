@@ -92,7 +92,9 @@ If a restart doesn't help, use this table. "Fineract says no again" means HTTP 4
 
 ## Quotes, lookups and registrations
 
-These steps move no money. If Fineract says no, or doesn't know the account or the bank, the step fails the payment at once. If there is no clear answer, it is tried three times and then fails the payment too. It sets `localQuoteFailed`, `quoteFailed`, `partyLookupFailed` or `interopRegistrationFailed`, with the reason in `errorInformation`.
+These steps move no money. If Fineract says no, or doesn't know the account or the bank, the step fails at once. If there is no clear answer, it is tried three times and then fails. A step that fails sets `localQuoteFailed`, `quoteFailed`, `partyLookupFailed` or `interopRegistrationFailed`, with the reason in `errorInformation`, and the workflow decides what happens next.
+
+A registration that fails can leave the identifier removed from its old account. Running it again registers it, once Fineract accepts it. Fineract allows one identifier of each type on an account.
 
 ## Outgoing calls
 
