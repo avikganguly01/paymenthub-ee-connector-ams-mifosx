@@ -32,6 +32,7 @@ import static org.mifos.connector.ams.zeebe.ZeebeVariables.TRANSFER_PREPARE_FAIL
 import static org.mifos.connector.common.ams.dto.TransferActionType.CREATE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.PREPARE;
 import static org.mifos.connector.common.ams.dto.TransferActionType.RELEASE;
+import static org.mifos.connector.common.worker.StepHandler.moneyStep;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.camunda.zeebe.client.ZeebeClient;
@@ -50,7 +51,6 @@ import org.apache.camel.support.DefaultExchange;
 import org.json.JSONObject;
 import org.mifos.connector.ams.interop.PayeeTransferCode;
 import org.mifos.connector.ams.onus.OnUsTransferJob;
-import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.properties.ZeebeProperties;
@@ -436,19 +436,9 @@ public class ZeebeeWorkers {
 
                 if (onUsTransferJob != null) {
                     logger.info("## generating {}{} worker", WORKER_ONUS_TRANSFER, dfspid);
-                    zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler((client, job) -> {
-                        logWorkerDetails(job);
-                        try {
-                            client.newCompleteCommand(job.getKey()).variables(onUsTransferJob.handle(job.getVariablesAsMap())).send();
-                        } catch (OnUsTransferJob.MissingVariableException e) {
-                            // can never succeed: an incident at once, naming what's missing
-                            client.newFailCommand(job.getKey()).retries(0).errorMessage(e.getMessage()).send();
-                        } catch (OnUsTransferService.OnUsTransferException e) {
-                            logger.warn("On-us transfer job {} failed; Zeebe retries it: {}", job.getKey(), e.getMessage());
-                            client.newFailCommand(job.getKey()).retries(Math.max(job.getRetries() - 1, 0)).errorMessage(e.getMessage())
-                                    .send();
-                        }
-                    }).name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
+                    // no variables for a refusal: the transfer returns them itself
+                    zeebeClient.newWorker().jobType(WORKER_ONUS_TRANSFER + dfspid).handler(moneyStep(onUsTransferJob::run, null))
+                            .name(WORKER_ONUS_TRANSFER + dfspid).maxJobsActive(workerMaxJobs).open();
                 }
 
                 logger.info("## generating {}" + "{} worker", WORKER_PAYEE_LOAN_TRANSFER, dfspid);

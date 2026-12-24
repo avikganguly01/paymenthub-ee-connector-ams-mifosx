@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -59,7 +60,9 @@ public class BatchAuthorizationRouteBuilder extends RouteBuilder {
     private final RestTemplate callbacks;
 
     public BatchAuthorizationRouteBuilder(RestTemplateBuilder builder) {
-        this.callbacks = builder.setConnectTimeout(Duration.ofSeconds(5)).setReadTimeout(Duration.ofSeconds(10)).build();
+        // named, because Spring Boot would now choose HttpClient 5, which sends a request again by itself
+        this.callbacks = builder.requestFactoryBuilder(ClientHttpRequestFactoryBuilder.reactor()).connectTimeout(Duration.ofSeconds(5))
+                .readTimeout(Duration.ofSeconds(10)).build();
     }
 
     @Override

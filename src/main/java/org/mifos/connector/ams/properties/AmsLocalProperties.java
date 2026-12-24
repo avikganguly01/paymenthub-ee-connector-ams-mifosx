@@ -26,20 +26,17 @@ public record AmsLocalProperties(@NotNull String version, @NotNull Boolean enabl
         @NotNull String keystorePassword, @NotNull Boolean serverCertCheck, @NotNull @Valid Interop interop,
         @NotNull @Valid Customer customer, @NotNull @Valid Account account, @NotNull @Valid Loan loan) {
 
-    public record Interop(@NotNull String quotesPath, @NotNull String partiesPath, @NotNull String transfersPath,
+    public record Interop(@NotNull String host, @NotNull String quotesPath, @NotNull String partiesPath, @NotNull String transfersPath,
             @NotNull String accountsPath) {
     }
 
-    public record Customer(@NotNull String path, @NotNull String image) {
+    public record Customer(@NotNull String host, @NotNull String path, @NotNull String image) {
     }
 
-    /**
-     * {@code host} and {@code baseUrl} are read only by the on-us transfer (PHEE-486), which calls Fineract's REST API
-     * directly. Optional.
-     */
-    public record Account(@NotNull String savingsaccountsPath, String host, String baseUrl) {
+    /** {@code baseUrl} is read only by the on-us transfer (PHEE-486). Optional. */
+    public record Account(@NotNull String savingsaccountsPath, @NotNull String host, String baseUrl) {
     }
 
-    public record Loan(@NotNull String repaymentPath) {
+    public record Loan(@NotNull String host, @NotNull String repaymentPath) {
     }
 }

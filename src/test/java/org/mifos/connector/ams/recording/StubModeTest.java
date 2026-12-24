@@ -113,6 +113,8 @@ class StubModeTest extends FineractRecording {
 
     @Test
     void today_anOnUsTransferStillAsksFineract() {
+        answer("GET", PARTIES, 404, refusal("error.msg.interop.account.not.found"));
+
         assertThat(completed("onus-transfer-greenbank", OnUsTransferTest.JOB)).containsEntry("errorCode", "PayerNotFound");
         assertThat(received()).containsExactly("greenbank GET account:/interoperation/parties/MSISDN/" + PHONE);
     }

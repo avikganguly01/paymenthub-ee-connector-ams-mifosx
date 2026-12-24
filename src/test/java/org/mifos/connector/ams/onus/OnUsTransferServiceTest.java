@@ -15,7 +15,6 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
@@ -24,7 +23,9 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mifos.connector.ams.onus.OnUsTransferService.OnUsTransferException;
+import org.mifos.connector.AmsConnectorApplication;
+import org.mifos.connector.ams.fineract.FineractClient;
+import org.mifos.connector.ams.fineract.FineractErrors;
 import org.mifos.connector.ams.onus.OnUsTransferService.Party;
 import org.mifos.connector.ams.onus.OnUsTransferService.Result;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
@@ -32,13 +33,16 @@ import org.mifos.connector.ams.properties.Tenant;
 import org.mifos.connector.ams.properties.TenantProperties;
 import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
+import org.mifos.connector.common.worker.CannotRetryException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.test.web.client.ResponseCreator;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 
 /** The on-us transfer against a mocked Fineract (PHEE-486). */
 class OnUsTransferServiceTest {
@@ -52,8 +56,8 @@ class OnUsTransferServiceTest {
 
     @BeforeEach
     void setUp() {
-        RestTemplate restTemplate = new RestTemplate();
-        fineract = MockRestServiceServer.bindTo(restTemplate).build();
+        RestClient.Builder http = RestClient.builder();
+        fineract = MockRestServiceServer.bindTo(http).build();
         TenantService tenants = mock(TenantService.class);
         when(tenants.getHeaders(anyString()))
                 .thenAnswer(a -> Map.of("Fineract-Platform-TenantId", a.getArgument(0), "Authorization", "Basic x"));
@@ -66,7 +70,9 @@ class OnUsTransferServiceTest {
         greenbank.setName("greenbank");
         TenantProperties tenantProperties = new TenantProperties();
         tenantProperties.setTenants(List.of(redbank, greenbank));
-        service = new OnUsTransferService(restTemplate, tenants, properties, new ObjectMapper(), tenantProperties,
+        FineractClient client = new FineractClient(http.build(), tenants, OnUsTransferConfig.addresses(properties), null,
+                new AmsConnectorApplication().objectMapper());
+        service = new OnUsTransferService(client, properties, tenantProperties,
                 Clock.fixed(Instant.parse("2026-11-30T10:00:00Z"), ZoneOffset.UTC), 0);
     }
 
@@ -87,7 +93,7 @@ class OnUsTransferServiceTest {
         party("0423810475", "ext-1", 1, 1, 1, true);
         party("0423810477", "ext-3", 3, 3, 2, true);
         fineract.expect(requestTo(F + "/accounttransfers")).andExpect(method(HttpMethod.POST))
-                .andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-1")).andExpect(jsonPath("$.fromAccountId").value(1))
+                .andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-1")).andExpect(jsonPath("$.fromAccountId").value(1))
                 .andExpect(jsonPath("$.fromOfficeId").value(1)).andExpect(jsonPath("$.toAccountId").value(3))
                 .andExpect(jsonPath("$.toOfficeId").value(2)).andExpect(jsonPath("$.toClientId").value(3))
                 .andExpect(jsonPath("$.transferAmount").value("12.50"))
@@ -103,7 +109,8 @@ class OnUsTransferServiceTest {
     @Test
     void aPayeeWhoIsNotACustomerIsRefused_andNothingIsPosted() {
         party("0423810475", "ext-1", 1, 1, 1, true);
-        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0495822412")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0495822412"))
+                .andRespond(notFound("error.msg.interop.account.not.found"));
 
         Result result = service.transfer("redbank", PAYER, new Party("MSISDN", "0495822412"), BigDecimal.ONE, "USD", "tx-2");
 
@@ -121,7 +128,8 @@ class OnUsTransferServiceTest {
         fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-g1")).andRespond(withSuccess(
                 "{\"id\":1,\"clientId\":1,\"status\":{\"active\":true},\"currency\":{\"code\":\"USD\"}}", MediaType.APPLICATION_JSON));
         fineract.expect(requestTo(F + "/clients/1")).andRespond(withSuccess("{\"officeId\":1}", MediaType.APPLICATION_JSON));
-        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0495822412")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0495822412"))
+                .andRespond(notFound("error.msg.interop.account.not.found"));
 
         Result result = service.transfer("greenbank", new Party("MSISDN", "0413356886"), new Party("MSISDN", "0495822412"), BigDecimal.ONE,
                 "USD", "tx-8");
@@ -187,9 +195,13 @@ class OnUsTransferServiceTest {
         party("0423810477", "ext-3", 3, 3, 2, true);
         fineract.expect(ExpectedCount.once(), requestTo(F + "/accounttransfers")).andRespond(withServerError());
 
-        OnUsTransferException e = assertThrows(OnUsTransferException.class,
+        RestClientResponseException e = assertThrows(RestClientResponseException.class,
                 () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-7"));
         assertFalse(e.getMessage().contains("0423810475"));
+    }
+
+    private static ResponseCreator notFound(String code) {
+        return withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON).body(fineractError(code));
     }
 
     private static String fineractError(String code) {
@@ -202,13 +214,12 @@ class OnUsTransferServiceTest {
         party("0423810477", "ext-3", 3, 3, 2, true);
         HttpHeaders cached = new HttpHeaders();
         cached.add("x-served-from-cache", "true");
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9"))
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9"))
                 .andRespond(withStatus(HttpStatus.CONFLICT).headers(cached).contentType(MediaType.APPLICATION_JSON)
-                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9#2"))
-                .andRespond(withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
-                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-9#3"))
+                        .body(fineractError(FineractErrors.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#2")).andRespond(
+                withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#3"))
                 .andRespond(withSuccess("{\"resourceId\":7}", MediaType.APPLICATION_JSON));
 
         Result result = service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-9");
@@ -221,10 +232,9 @@ class OnUsTransferServiceTest {
     void aSuccessUnderALaterKeyStopsTheWalk_soARetryNeverPostsTwice() {
         party("0423810475", "ext-1", 1, 1, 1, true);
         party("0423810477", "ext-3", 3, 3, 2, true);
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-10"))
-                .andRespond(withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON)
-                        .body(fineractError(OnUsTransferService.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(OnUsTransferService.IDEMPOTENCY_KEY_HEADER, "tx-10#2"))
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-10")).andRespond(
+                withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
+        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-10#2"))
                 .andRespond(withSuccess("{\"resourceId\":8}", MediaType.APPLICATION_JSON));
 
         assertEquals(8L, service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-10").transferId());
@@ -239,7 +249,7 @@ class OnUsTransferServiceTest {
             party("0423810477", "ext-3", 3, 3, 2, true);
             fineract.expect(requestTo(F + "/accounttransfers"))
                     .andRespond(withStatus(status).contentType(MediaType.APPLICATION_JSON).body(fineractError("error.msg.not.authorized")));
-            assertThrows(OnUsTransferException.class, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-11"),
+            assertThrows(RestClientResponseException.class, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-11"),
                     status.toString());
         }
     }
@@ -249,7 +259,7 @@ class OnUsTransferServiceTest {
         party("0423810475", "ext-1", 1, 1, 1, true);
         fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0423810477"))
                 .andRespond(withSuccess("{\"accountId\":\"ext-gone\"}", MediaType.APPLICATION_JSON));
-        fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-gone")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+        fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-gone")).andRespond(notFound("error.msg.saving.account.id.invalid"));
 
         Result result = service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-12");
 
@@ -257,8 +267,28 @@ class OnUsTransferServiceTest {
     }
 
     @Test
+    void aGroupsAccountIsNotACustomer() {
+        party("0423810475", "ext-1", 1, 1, 1, true);
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/0423810477"))
+                .andRespond(withSuccess("{\"accountId\":\"ext-group\"}", MediaType.APPLICATION_JSON));
+        fineract.expect(requestTo(F + "/savingsaccounts/external-id/ext-group"))
+                .andRespond(withSuccess("{\"id\":4,\"groupId\":9}", MediaType.APPLICATION_JSON));
+
+        assertEquals(PaymentHubError.PayeeNotFound.getErrorCode(),
+                service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-15").errorCode());
+    }
+
+    @Test
+    void anUnknownBankIsAWrongSetting() {
+        CannotRetryException e = assertThrows(CannotRetryException.class,
+                () -> service.transfer("nobank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-16"));
+        assertEquals("This connector has no settings for bank nobank", e.getMessage());
+    }
+
+    @Test
     void anIdentifierIsAPathVariable_soItCantReachAnotherResource() {
-        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/..%2Fclients")).andRespond(withStatus(HttpStatus.NOT_FOUND));
+        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/..%2Fclients"))
+                .andRespond(notFound("error.msg.interop.account.not.found"));
 
         Result result = service.transfer("redbank", new Party("MSISDN", "../clients"), PAYEE, BigDecimal.ONE, "USD", "tx-13");
 
@@ -283,8 +313,8 @@ class OnUsTransferServiceTest {
         Tenant adelaide = new Tenant();
         adelaide.setTimezone("Australia/Adelaide");
         // 23:30 UTC on the 29th is already the 30th in Adelaide (UTC+10:30)
-        OnUsTransferService late = new OnUsTransferService(new RestTemplate(), mock(TenantService.class), null, new ObjectMapper(),
-                new TenantProperties(), Clock.fixed(Instant.parse("2026-11-29T23:30:00Z"), ZoneOffset.UTC), 0);
+        OnUsTransferService late = new OnUsTransferService(null, null, new TenantProperties(),
+                Clock.fixed(Instant.parse("2026-11-29T23:30:00Z"), ZoneOffset.UTC), 0);
         assertEquals("30 November 2026", late.transferDate(adelaide));
         assertEquals("29 November 2026", late.transferDate(new Tenant()));
     }

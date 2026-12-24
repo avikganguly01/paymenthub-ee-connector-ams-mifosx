@@ -13,9 +13,9 @@ import org.springframework.validation.annotation.Validated;
 @ConfigurationProperties(prefix = "mock-service.local")
 public record MockServiceProperties(@NotNull @Valid Interop interop, @NotNull @Valid Loan loan) {
 
-    public record Interop(@NotNull String transfersPath, @NotNull String partiesPath) {
+    public record Interop(@NotNull String host, @NotNull String transfersPath, @NotNull String partiesPath) {
     }
 
-    public record Loan(@NotNull String repaymentPath) {
+    public record Loan(@NotNull String host, @NotNull String repaymentPath) {
     }
 }

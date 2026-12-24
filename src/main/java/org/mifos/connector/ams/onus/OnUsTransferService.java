@@ -1,31 +1,26 @@
 package org.mifos.connector.ams.onus;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
+import java.util.Optional;
+import org.mifos.connector.ams.fineract.FineractClient;
+import org.mifos.connector.ams.fineract.FineractErrors;
+import org.mifos.connector.ams.fineract.FineractRefusedException;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.Tenant;
 import org.mifos.connector.ams.properties.TenantProperties;
-import org.mifos.connector.ams.tenant.TenantService;
+import org.mifos.connector.ams.tenant.TenantNotExistException;
 import org.mifos.connector.common.exception.PaymentHubError;
+import org.mifos.connector.common.worker.CannotRetryException;
+import org.mifos.connector.common.worker.TryAgainException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
 
 /**
  * Pays a payee at the payer's own bank: one Fineract account transfer from the payer's savings account to the payee's,
@@ -54,40 +49,25 @@ import org.springframework.web.client.RestTemplate;
  *
  * <p>
  * Everything else (Fineract unreachable or timing out, a 5xx, credentials or permissions, a command still being
- * processed) is thrown as {@link OnUsTransferException}, whose message names no customer identifier, so the Zeebe job
- * is retried.
+ * processed) is thrown, so the Zeebe job is retried.
  */
 public class OnUsTransferService {
 
-    public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
-    /** "true" on an answer that Fineract gave to this key before. */
-    public static final String CACHED_HEADER = "x-served-from-cache";
-    public static final String CONFLICT_CODE = "error.msg.platform.service.query.conflict";
-    /** Keys tried per transfer: the conflicts behind them are transient, so a few are plenty. */
-    public static final int MAX_KEYS = 6;
     private static final int SAVINGS_ACCOUNT_TYPE = 2;
     private static final String DATE_FORMAT = "dd MMMM yyyy";
-    /** Fineract codes that are a business refusal of this payment, not a fault. */
-    private static final List<String> REFUSAL_CODES = List.of("insufficient.account.balance", "not.active", "inactive", "blocked", "closed",
-            "validation.msg.");
-    private static final Set<Integer> REFUSAL_STATUSES = Set.of(HttpStatus.BAD_REQUEST.value(), HttpStatus.FORBIDDEN.value());
 
     private static final Logger logger = LoggerFactory.getLogger(OnUsTransferService.class);
 
-    private final RestTemplate restTemplate;
-    private final TenantService tenantService;
+    private final FineractClient fineract;
     private final AmsLocalProperties amsLocalProperties;
-    private final ObjectMapper objectMapper;
     private final TenantProperties tenantProperties;
     private final Clock clock;
     private final long conflictBackoffMs;
 
-    public OnUsTransferService(RestTemplate restTemplate, TenantService tenantService, AmsLocalProperties amsLocalProperties,
-            ObjectMapper objectMapper, TenantProperties tenantProperties, Clock clock, long conflictBackoffMs) {
-        this.restTemplate = restTemplate;
-        this.tenantService = tenantService;
+    public OnUsTransferService(FineractClient fineract, AmsLocalProperties amsLocalProperties, TenantProperties tenantProperties,
+            Clock clock, long conflictBackoffMs) {
+        this.fineract = fineract;
         this.amsLocalProperties = amsLocalProperties;
-        this.objectMapper = objectMapper;
         this.tenantProperties = tenantProperties;
         this.clock = clock;
         this.conflictBackoffMs = conflictBackoffMs;
@@ -124,16 +104,6 @@ public class OnUsTransferService {
         }
     }
 
-    /** A fault the job should be retried for. Its message never carries a customer identifier. */
-    public static class OnUsTransferException extends RuntimeException {
-
-        private static final long serialVersionUID = 1L;
-
-        OnUsTransferException(String message, Throwable cause) {
-            super(message, cause);
-        }
-    }
-
     /** A party's savings account in the tenant, and where it sits. */
     record SavingsAccount(long savingsId, long clientId, long officeId, boolean active, String currency, int decimalPlaces) {
     }
@@ -143,12 +113,12 @@ public class OnUsTransferService {
     }
 
     public Result transfer(String tenant, Party payer, Party payee, BigDecimal amount, String currency, String transactionId) {
-        Tenant tenantConfig = tenantProperties.getTenant(tenant);
-        SavingsAccount from = account(tenant, payer, "payer", transactionId);
+        Tenant tenantConfig = settings(tenant);
+        SavingsAccount from = account(tenant, payer);
         if (from == null) {
             return Result.refused(PaymentHubError.PayerNotFound, "The payer has no account at " + tenant);
         }
-        SavingsAccount to = account(tenant, payee, "payee", transactionId);
+        SavingsAccount to = account(tenant, payee);
         if (to == null) {
             return Result.notACustomer(tenant, tenantConfig.isClosedLoop());
         }
@@ -174,44 +144,27 @@ public class OnUsTransferService {
                 Map.entry("dateFormat", DATE_FORMAT), Map.entry("locale", "en"), Map.entry("transferDate", transferDate(tenantConfig)),
                 Map.entry("transferAmount", amount.toPlainString()),
                 Map.entry("transferDescription", "Payment Hub on-us payment " + transactionId));
-        for (int attempt = 1; attempt <= MAX_KEYS; attempt++) {
-            HttpHeaders headers = headers(tenant);
-            headers.set(IDEMPOTENCY_KEY_HEADER, idempotencyKey(transactionId, attempt));
-            try {
-                JsonNode response = restTemplate
-                        .exchange(url("/accounttransfers"), HttpMethod.POST, new HttpEntity<>(body, headers), JsonNode.class).getBody();
-                Long transferId = response == null || response.path("resourceId").isMissingNode() ? null
-                        : response.path("resourceId").asLong();
-                logger.debug("On-us transfer {} in {}: savings {} -> {} (office {} -> {}), Fineract transfer {}, key attempt {}",
-                        transactionId, tenant, from.savingsId(), to.savingsId(), from.officeId(), to.officeId(), transferId, attempt);
-                return Result.paid(transferId);
-            } catch (HttpClientErrorException e) {
-                FineractError error = fineractError(e);
-                if (e.getStatusCode().value() == HttpStatus.CONFLICT.value() && CONFLICT_CODE.equals(error.code())) {
-                    logger.info("On-us transfer {} met a Fineract conflict (key attempt {}); trying the next key", transactionId, attempt);
-                    pauseUnlessCached(e);
-                    continue;
-                }
-                if (isRefusal(e, error)) {
-                    logger.info("Fineract refused on-us transfer {}: {}", transactionId, error.code());
-                    PaymentHubError reason = error.code().contains("insufficient.account.balance")
-                            ? PaymentHubError.PayerInsufficientBalance
-                            : PaymentHubError.ExtValidationError;
-                    return Result.refused(reason, error.message());
-                }
-                throw new OnUsTransferException(
-                        "Fineract answered " + e.getStatusCode().value() + " " + error.code() + " to on-us transfer " + transactionId, e);
-            } catch (RestClientException e) {
-                throw new OnUsTransferException(
-                        "Fineract unreachable for on-us transfer " + transactionId + ": " + e.getClass().getSimpleName(), e);
-            }
+        try {
+            Long transferId = fineract.accountTransfer(tenant, body, transactionId, conflictBackoffMs);
+            logger.debug("On-us transfer {} in {} is Fineract transfer {}", transactionId, tenant, transferId);
+            return Result.paid(transferId);
+        } catch (FineractRefusedException refusal) {
+            logger.info("Fineract refused on-us transfer {}: {}", transactionId, refusal.error().code());
+            return Result.refused(FineractErrors.isInsufficientBalance(refusal.error()) ? PaymentHubError.PayerInsufficientBalance
+                    : PaymentHubError.ExtValidationError, refusal.error().message());
         }
-        throw new OnUsTransferException("On-us transfer " + transactionId + " met Fineract conflicts under " + MAX_KEYS + " keys", null);
     }
 
-    /** The key for the try after {@code attempt - 1} conflicts. */
-    public static String idempotencyKey(String transactionId, int attempt) {
-        return attempt == 1 ? transactionId : transactionId + "#" + attempt;
+    @SuppressWarnings("checkstyle:AvoidHidingCauseException") // it says no more than ours
+    private Tenant settings(String tenant) {
+        if (amsLocalProperties.account().baseUrl() == null) {
+            throw new CannotRetryException("ams.local.account.base-url is needed for on-us transfers");
+        }
+        try {
+            return tenantProperties.getTenant(tenant);
+        } catch (TenantNotExistException unknown) {
+            throw new CannotRetryException("This connector has no settings for bank " + tenant);
+        }
     }
 
     /**
@@ -225,85 +178,21 @@ public class OnUsTransferService {
 
     /**
      * The party's savings account, or null if the tenant has no usable account for that identifier: no interop
-     * identifier, or one pointing at an account or client Fineract no longer has.
+     * identifier, one pointing at an account Fineract no longer has, or an account of a group, which has no client.
      */
-    SavingsAccount account(String tenant, Party party, String role, String transactionId) {
-        HttpHeaders headers = headers(tenant);
-        try {
-            String externalId = get("/interoperation/parties/{type}/{id}", headers, party.idType(), party.id()).path("accountId")
-                    .asText(null);
-            if (externalId == null || externalId.isBlank()) {
-                return null;
-            }
-            JsonNode savings = get("/savingsaccounts/external-id/{id}", headers, externalId);
-            long clientId = savings.path("clientId").asLong();
-            JsonNode client = get("/clients/{id}", headers, clientId);
-            return new SavingsAccount(savings.path("id").asLong(), clientId, client.path("officeId").asLong(),
-                    savings.path("status").path("active").asBoolean(false), savings.path("currency").path("code").asText(null),
-                    savings.path("currency").path("decimalPlaces").asInt(2));
-        } catch (HttpClientErrorException.NotFound e) {
+    SavingsAccount account(String tenant, Party party) {
+        Optional<JsonNode> found = fineract.accountId(tenant, party.idType(), party.id())
+                .flatMap(id -> fineract.savingsAccount(tenant, id));
+        if (found.isEmpty() || !found.get().hasNonNull("clientId")) {
             return null;
-        } catch (RestClientException e) {
-            throw new OnUsTransferException("Looking up the " + role + " for on-us transfer " + transactionId + " failed: "
-                    + (e instanceof HttpClientErrorException h ? String.valueOf(h.getStatusCode().value()) : e.getClass().getSimpleName()),
-                    e);
         }
-    }
-
-    private JsonNode get(String path, HttpHeaders headers, Object... uriVariables) {
-        return restTemplate.exchange(url(path), HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class, uriVariables).getBody();
-    }
-
-    record FineractError(String code, String message) {
-    }
-
-    private FineractError fineractError(HttpClientErrorException e) {
-        try {
-            JsonNode error = objectMapper.readTree(e.getResponseBodyAsString());
-            JsonNode first = error.path("errors").path(0);
-            return new FineractError(
-                    first.path("userMessageGlobalisationCode").asText(error.path("userMessageGlobalisationCode").asText(null)),
-                    first.path("defaultUserMessage").asText(error.path("defaultUserMessage").asText(e.getStatusText())));
-        } catch (Exception parse) {
-            return new FineractError(null, e.getStatusText());
+        JsonNode savings = found.get();
+        long clientId = savings.path("clientId").asLong();
+        Long officeId = fineract.client(tenant, clientId).getOfficeId();
+        if (officeId == null) {
+            throw new TryAgainException("Fineract's answer about a client names no office");
         }
-    }
-
-    /** 400 or 403 with a code that is about this payment, not about our credentials or Fineract itself. */
-    private static boolean isRefusal(HttpClientErrorException e, FineractError error) {
-        return REFUSAL_STATUSES.contains(e.getStatusCode().value()) && error.code() != null && !error.code().contains("not.authorized")
-                && REFUSAL_CODES.stream().anyMatch(error.code()::contains);
-    }
-
-    /**
-     * A fresh conflict means another posting to the account is in progress: wait a moment. A cached one needs no wait.
-     */
-    private void pauseUnlessCached(HttpClientErrorException e) {
-        HttpHeaders headers = e.getResponseHeaders();
-        if (headers != null && "true".equalsIgnoreCase(headers.getFirst(CACHED_HEADER))) {
-            return;
-        }
-        try {
-            Thread.sleep(conflictBackoffMs);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new OnUsTransferException("Interrupted while waiting to retry an on-us transfer", interrupted);
-        }
-    }
-
-    private HttpHeaders headers(String tenant) {
-        HttpHeaders headers = new HttpHeaders();
-        tenantService.getHeaders(tenant).forEach((name, value) -> headers.set(name, String.valueOf(value)));
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-        return headers;
-    }
-
-    private String url(String path) {
-        AmsLocalProperties.Account account = amsLocalProperties.account();
-        if (account.host() == null || account.baseUrl() == null) {
-            throw new IllegalStateException("ams.local.account.host and ams.local.account.base-url are needed for on-us transfers");
-        }
-        return account.host() + account.baseUrl() + path;
+        return new SavingsAccount(savings.path("id").asLong(), clientId, officeId, savings.path("status").path("active").asBoolean(false),
+                savings.path("currency").path("code").asText(null), savings.path("currency").path("decimalPlaces").asInt(2));
     }
 }

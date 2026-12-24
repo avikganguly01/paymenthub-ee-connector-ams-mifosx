@@ -93,6 +93,7 @@ dependencies {
     compileOnly 'org.projectlombok:lombok'
     annotationProcessor 'org.projectlombok:lombok'
     implementation 'org.springframework:spring-web'
+    implementation 'org.apache.httpcomponents.client5:httpclient5'
     checkstyle 'com.puppycrawl.tools:checkstyle:10.9.3'
     checkstyle 'com.github.sevntu-checkstyle:sevntu-checks:1.44.1'
     implementation 'org.springframework.boot:spring-boot-starter'

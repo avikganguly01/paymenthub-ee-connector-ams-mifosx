@@ -2,7 +2,6 @@ package org.mifos.connector.ams.recording;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.time.Duration;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -14,7 +13,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.mifos.connector.common.worker.WorkerHarness.Outcome;
 
 class OnUsTransferTest extends FineractRecording {
 
@@ -113,25 +111,11 @@ class OnUsTransferTest extends FineractRecording {
         assertThat(keys()).containsExactly("tx-1", "tx-1", "tx-1");
     }
 
+    /** The payment isn't reported as failed, because the money may have moved. */
     @Test
-    void today_aServerErrorIsTriedAgainAtOnce() {
-        answer("POST", "/accounttransfers", 500, "{}");
-        assertThat(zeebe.run(ON_US, JOB)).isEqualTo(triedAgain("Fineract unreachable for on-us transfer tx-1: InternalServerError"));
-
-        answer("GET", "/interoperation/parties/MSISDN/.*", 502, GATEWAY_ERROR);
-        assertThat(zeebe.run(ON_US, JOB)).isEqualTo(triedAgain("Looking up the payer for on-us transfer tx-1 failed: BadGateway"));
-    }
-
-    @Test
-    void today_noAnswerIsTriedAgainAtOnce() {
+    void withoutAnAnswerTheLastTryStopsForAPerson() {
         loseAnswer("POST", "/accounttransfers");
-        assertThat(zeebe.run(ON_US, JOB)).isEqualTo(triedAgain("Fineract unreachable for on-us transfer tx-1: ResourceAccessException"));
 
-        assertThat(runWhileFineractIsDown(ON_US, JOB))
-                .isEqualTo(triedAgain("Looking up the payer for on-us transfer tx-1 failed: ResourceAccessException"));
-    }
-
-    private static Outcome triedAgain(String message) {
-        return new Outcome(null, 2, Duration.ZERO, message);
+        assertThat(zeebe.run(ON_US, JOB, 1, 1).retriesLeft()).isZero();
     }
 }

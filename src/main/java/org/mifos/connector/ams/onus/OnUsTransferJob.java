@@ -15,6 +15,7 @@ import java.util.Set;
 import org.mifos.connector.common.channel.dto.TransactionChannelRequestDTO;
 import org.mifos.connector.common.mojaloop.dto.Extension;
 import org.mifos.connector.common.mojaloop.dto.PartyIdInfo;
+import org.mifos.connector.common.worker.CannotRetryException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,17 +56,7 @@ public class OnUsTransferJob {
         this.objectMapper = objectMapper;
     }
 
-    /** A job that can never succeed: a required variable is missing. Not retried. */
-    public static class MissingVariableException extends RuntimeException {
-
-        private static final long serialVersionUID = 1L;
-
-        MissingVariableException(String name) {
-            super("missing Zeebe variable " + name);
-        }
-    }
-
-    public Map<String, Object> handle(Map<String, Object> variables) throws Exception {
+    public Map<String, Object> run(Map<String, Object> variables) throws Exception {
         String tenant = required(variables, TENANT_ID);
         String transactionId = required(variables, TRANSACTION_ID);
         TransactionChannelRequestDTO request = objectMapper.readValue(required(variables, CHANNEL_REQUEST),
@@ -73,15 +64,15 @@ public class OnUsTransferJob {
         OnUsTransferService.Party payer = party(request.getPayer() == null ? null : request.getPayer().getPartyIdInfo(), "payer");
         OnUsTransferService.Party payee = party(request.getPayee() == null ? null : request.getPayee().getPartyIdInfo(), "payee");
         if (request.getAmount() == null) {
-            throw new MissingVariableException(CHANNEL_REQUEST + ".amount");
+            throw missing(CHANNEL_REQUEST + ".amount");
         }
         BigDecimal amount = request.getAmount().getAmountDecimal();
         String currency = request.getAmount().getCurrency();
         if (amount == null) {
-            throw new MissingVariableException(CHANNEL_REQUEST + ".amount.amount");
+            throw missing(CHANNEL_REQUEST + ".amount.amount");
         }
         if (currency == null || currency.isBlank()) {
-            throw new MissingVariableException(CHANNEL_REQUEST + ".amount.currency");
+            throw missing(CHANNEL_REQUEST + ".amount.currency");
         }
 
         OnUsTransferService.Result result = service.transfer(tenant, payer, payee, amount, currency, transactionId);
@@ -123,17 +114,22 @@ public class OnUsTransferJob {
         return null;
     }
 
+    /** The job can never succeed. */
+    private static CannotRetryException missing(String name) {
+        return new CannotRetryException("missing Zeebe variable " + name);
+    }
+
     private static String required(Map<String, Object> variables, String name) {
         Object value = variables.get(name);
         if (value == null || String.valueOf(value).isBlank()) {
-            throw new MissingVariableException(name);
+            throw missing(name);
         }
         return String.valueOf(value);
     }
 
     private static OnUsTransferService.Party party(PartyIdInfo info, String role) {
         if (info == null || info.getPartyIdType() == null || info.getPartyIdentifier() == null || info.getPartyIdentifier().isBlank()) {
-            throw new MissingVariableException(CHANNEL_REQUEST + "." + role + ".partyIdInfo");
+            throw missing(CHANNEL_REQUEST + "." + role + ".partyIdInfo");
         }
         return new OnUsTransferService.Party(info.getPartyIdType().name(), info.getPartyIdentifier());
     }

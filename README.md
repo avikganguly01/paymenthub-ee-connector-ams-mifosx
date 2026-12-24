@@ -29,7 +29,7 @@ With `false`, a job goes one of three ways:
 |---|---|
 | **Completed in the worker with made-up values**: nothing is called, and the job succeeds | `block-funds`, `book-funds`, `release-block` (no failure flagged); `payer-local-quote-*`, `payee-quote-*` (a free quote); `payee-commit-transfer-*`; `party-lookup-local-*` (a party built from the tenant's fspId); `interop-party-registration-*` (currency TZS) |
 | **Sent to the built-in stub** | the account lookup and transfer of `payee-deposit-transfer-*` (through `direct:send-transfers`), and loan repayment |
-| **Sent to Fineract regardless** | direct local quotes (`getLocalQuote`), and client and account reads |
+| **Sent to Fineract regardless** | `onus-transfer-*`, direct local quotes (`getLocalQuote`), and client and account reads |
 
 **The built-in stub** is a small Fineract imitation inside the connector (`org.mifos.connector.fineractstub`). It is a development aid, not a test of anything:
 - It listens on **7070** under `/fineract` (`server.port`, `server.servlet.contextPath`), on every interface. The connector's own API is on **5000** (`camel.server-port`). Neither the image nor the Service publishes 7070, but another pod can reach it at the pod's IP unless a NetworkPolicy blocks it.
@@ -37,6 +37,34 @@ With `false`, a job goes one of three ways:
 - A lookup always returns the same canned account, and a transfer or repayment always returns 200. No balance is checked or moved.
 
 With `false`, a payment "succeeds" without touching any account. Use it only to run the connector's flows with no Fineract.
+
+## What Fineract needs
+
+- **Version 1.9.0 or later.** It is the first that knows the `Idempotency-Key` header. An older one ignores the key and pays a repeated loan repayment or on-us transfer twice.
+- **A payment type that isn't cash.** Fineract shows our transfer code on a booked payment only if the entry has a payment type, and it takes the first type that isn't marked as cash. Without one, a payment that was booked looks as if it wasn't.
+
+## When a payment is repeated
+
+Zeebe runs a step again when it gets no clear answer. The repeat carries the same `Idempotency-Key`, so Fineract gives its first answer again and doesn't move the money twice.
+
+| Request | Key |
+|---|---|
+| on-us transfer, loan repayment | `transactionId` |
+| hold, booking, release and deposit through `FineractClient` | `<transferCode>-<role>`, for example `<transferCode>-PAYER` |
+
+The steps `block-funds`, `book-funds`, `release-block` and `payee-deposit-transfer` don't use `FineractClient` yet and send no key. For them Fineract only checks the transfer code.
+
+Fineract stores failures under their key too. After a conflict with another posting, the connector goes on with `<key>#2` and so on, up to `<key>#6`. For a hold, booking, release or deposit it does the same after a stored server error.
+
+What to know before you restart a step that stopped:
+- **HTTP 500 on a loan repayment or an on-us transfer:** Fineract has stored it, so a restart gets the same 500. Check in Fineract that nothing was booked, and then send the payment again as a new one.
+- **HTTP 409:** six conflicts are stored, and a restart gets the last one again. Do the same as after a 500.
+- **HTTP 425:** Fineract is still working on the first request, so a later restart gets the result. If it never stops answering 425, Fineract ended before it could store the result, and the money may have moved. Check there.
+- **An old payment:** Fineract's job "Purge Processed Commands" deletes stored successes after `purge-processed-commands-older-than-days`. After that, a restarted loan repayment or on-us transfer is paid again. Check in Fineract first.
+
+## Outgoing calls
+
+Calls through `FineractClient` ignore `http.proxyHost` and `javax.net.ssl.keyStore`; our certificate comes from `ams.local.keystore-path`. They wait 5 seconds to connect and 30 seconds for an answer, and are not sent again or redirected. For now only the on-us transfer uses it. It sends no certificate of ours, and its limits are `ams.local.onus.connect-timeout` (5 seconds) and `ams.local.onus.read-timeout` (60 seconds).
 
 ## Tech stack
 
