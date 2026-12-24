@@ -62,7 +62,7 @@ public class OnUsTransferService {
     public static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
     /** "true" on an answer that Fineract gave to this key before. */
     public static final String CACHED_HEADER = "x-served-from-cache";
-    static final String CONFLICT_CODE = "error.msg.platform.service.query.conflict";
+    public static final String CONFLICT_CODE = "error.msg.platform.service.query.conflict";
     /** Keys tried per transfer: the conflicts behind them are transient, so a few are plenty. */
     public static final int MAX_KEYS = 6;
     private static final int SAVINGS_ACCOUNT_TYPE = 2;

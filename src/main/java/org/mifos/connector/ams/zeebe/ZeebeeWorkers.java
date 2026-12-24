@@ -456,8 +456,9 @@ public class ZeebeeWorkers {
                     logWorkerDetails(job);
                     Map<String, Object> existingVariables = job.getVariablesAsMap();
                     logger.debug("Exisiting variables {}", existingVariables);
-                    if (existingVariables.get(TRANSACTION_ID) == null) {
-                        // without it, a second try has no key by which Fineract recognises the repayment
+                    Object transactionId = existingVariables.get(TRANSACTION_ID);
+                    if (transactionId == null || String.valueOf(transactionId).isBlank()) {
+                        // the key for Fineract; all repayments with a blank one would share one stored answer
                         logger.error("Job {} ({}) has no transactionId variable", job.getKey(), job.getType());
                         client.newFailCommand(job.getKey()).retries(0).errorMessage("Missing job variable transactionId").send();
                         return;

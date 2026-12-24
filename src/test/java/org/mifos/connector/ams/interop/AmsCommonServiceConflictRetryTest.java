@@ -14,6 +14,7 @@ import org.apache.camel.impl.DefaultCamelContext;
 import org.apache.camel.support.DefaultExchange;
 import org.junit.jupiter.api.Test;
 import org.mifos.connector.ams.camel.cxfrs.CxfrsUtil;
+import org.mifos.connector.ams.onus.OnUsTransferService;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
@@ -23,7 +24,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 class AmsCommonServiceConflictRetryTest {
 
     private static final String CONFLICT_BODY = "{\"httpStatusCode\":\"409\",\"userMessageGlobalisationCode\":\""
-            + AmsCommonService.FINERACT_CONFLICT_CODE + "\",\"defaultUserMessage\":\"The server is currently unable to handle "
+            + OnUsTransferService.CONFLICT_CODE + "\",\"defaultUserMessage\":\"The server is currently unable to handle "
             + "the request due to concurrent modification of the resource. Please try again.\"}";
 
     /** Answers each send with the next queued (status, body) pair and records the request body it was given. */

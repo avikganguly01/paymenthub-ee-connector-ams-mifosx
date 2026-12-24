@@ -51,7 +51,6 @@ public class AmsCommonService {
 
     private static final String APPLICATION_TYPE = "application/json";
 
-    static final String FINERACT_CONFLICT_CODE = "error.msg.platform.service.query.conflict";
     static final int CONFLICT_MAX_RETRIES = 3;
     static final long CONFLICT_BACKOFF_MS = 200;
 
@@ -152,12 +151,10 @@ public class AmsCommonService {
             if (attempt > maxRetries || !isFineractConflict(e)) {
                 return;
             }
-            long backoff = CONFLICT_BACKOFF_MS * attempt + ThreadLocalRandom.current().nextLong(CONFLICT_BACKOFF_MS);
-            if (key != null) {
-                // an old conflict that Fineract has stored needs no pause
-                backoff = "true".equalsIgnoreCase(e.getMessage().getHeader(OnUsTransferService.CACHED_HEADER, String.class)) ? 0
-                        : CONFLICT_BACKOFF_MS;
-            }
+            // an old conflict that Fineract has stored under its key needs no pause
+            boolean cached = "true".equalsIgnoreCase(e.getMessage().getHeader(OnUsTransferService.CACHED_HEADER, String.class));
+            long backoff = key == null ? CONFLICT_BACKOFF_MS * attempt + ThreadLocalRandom.current().nextLong(CONFLICT_BACKOFF_MS)
+                    : cached ? 0 : CONFLICT_BACKOFF_MS;
             logger.warn("Fineract reported a concurrent modification for transaction {}, retry {}/{} in {} ms",
                     e.getProperty(TRANSACTION_ID), attempt, maxRetries, backoff);
             try {
@@ -177,7 +174,7 @@ public class AmsCommonService {
             return false;
         }
         String responseBody = e.getMessage().getBody(String.class);
-        return responseBody != null && responseBody.contains(FINERACT_CONFLICT_CODE);
+        return responseBody != null && responseBody.contains(OnUsTransferService.CONFLICT_CODE);
     }
 
     public boolean sendCallback(String callbackURL, String body) {

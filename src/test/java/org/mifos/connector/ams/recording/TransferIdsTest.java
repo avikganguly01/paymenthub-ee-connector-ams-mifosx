@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.ams.recording.MoneyStepsTest.Step;
 
@@ -78,10 +79,12 @@ class TransferIdsTest extends FineractRecording {
                 "No transfer code: switchTransferRequest has no transferId, or transactionId is missing");
     }
 
-    @Test
-    void aLoanRepaymentWithoutATransactionIdStopsForAPerson() {
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = " ")
+    void aLoanRepaymentWithoutATransactionIdStopsForAPerson(String transactionId) {
         Map<String, Object> job = Step.LOAN.job("MSISDN", PHONE);
-        job.remove("transactionId");
+        job.put("transactionId", transactionId);
 
         stopsForAPerson(Step.LOAN.jobType, job, "Missing job variable transactionId");
     }
@@ -125,12 +128,11 @@ class TransferIdsTest extends FineractRecording {
 
     @ParameterizedTest
     @EnumSource(names = { "HOLD", "BOOK", "RELEASE" })
-    void noTransferIsSentWithoutACode(Step step) {
+    void today_noTransferIsSentWithoutACode(Step step) {
         Map<String, Object> job = step.job("MSISDN", PHONE);
         job.keySet().removeAll(List.of("transactionId", "transferCode"));
 
-        zeebe.run(step.jobType, job);
-
+        assertThat(zeebe.run(step.jobType, job)).isEqualTo(TOLD_NOTHING);
         assertThat(payments()).isEmpty();
     }
 }

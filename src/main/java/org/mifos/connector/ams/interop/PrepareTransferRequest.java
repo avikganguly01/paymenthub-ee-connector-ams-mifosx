@@ -39,7 +39,7 @@ public class PrepareTransferRequest implements Processor {
         String transferCode = exchange.getProperty(TRANSFER_CODE, String.class);
         if (transferCode == null) {
             // a code made up here would be new on each try, and the money could move twice
-            throw new IllegalStateException("No transfer code for transaction " + exchange.getProperty(TRANSACTION_ID));
+            throw new IllegalStateException("No transfer code");
         }
 
         String initiator = zeebeUtil.zeebeVariable(exchange, "initiator", String.class);
