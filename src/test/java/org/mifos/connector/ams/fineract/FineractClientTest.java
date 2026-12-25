@@ -254,6 +254,14 @@ class FineractClientTest {
         assertThat(client.hasDeposit(BANK, "acc-1", "code-1")).isTrue();
     }
 
+    @Test
+    void theSearchInAVeryLargeAccountEnds() {
+        answer(200, "{\"id\":11,\"content\":[" + "{},".repeat(499) + "{}]}");
+
+        assertThatThrownBy(() -> client.hasDeposit(BANK, "acc-1", "code-1")).isInstanceOf(CannotRetryException.class);
+        assertThat(sent()).last().asString().contains("offset=99");
+    }
+
     @ParameterizedTest
     @CsvSource({ "200, {}", "200, '{\"content\":{}}'",
             "404, '{\"userMessageGlobalisationCode\":\"error.msg.saving.account.id.invalid\"}'" })

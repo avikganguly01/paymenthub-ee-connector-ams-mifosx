@@ -58,6 +58,8 @@ public class FineractClient {
     private static final int DEPOSIT = 1;
     private static final int WITHDRAWAL = 2;
     private static final int PAGE_SIZE = 500;
+    /** Fineract sorts the whole account again for each page, and the search has to end before its job does. */
+    private static final int MAX_PAGES = 100;
 
     private static final Logger logger = LoggerFactory.getLogger(FineractClient.class);
 
@@ -277,12 +279,11 @@ public class FineractClient {
         long id = savingsAccount(tenant, accountId)
                 .orElseThrow(() -> new TryAgainException("Fineract doesn't find the account of this payment")).get("id").asLong();
         String path = ams.account().savingsaccountsPath() + "/{id}/transactions/search?types={type}&offset={page}&limit=" + PAGE_SIZE;
-        JsonNode entries;
-        int page = 0;
-        do {
+        for (int page = 0; page < MAX_PAGES; page++) {
             // offset is the number of the page, not of the row: Fineract calls PageRequest.of(offset, limit)
-            Map<String, ?> variables = Map.of("id", id, "type", type, "page", page++);
-            entries = read(send(tenant, HttpMethod.GET, ams.account().host(), path, variables, null, null), JsonNode.class).path("content");
+            Map<String, ?> variables = Map.of("id", id, "type", type, "page", page);
+            JsonNode entries = read(send(tenant, HttpMethod.GET, ams.account().host(), path, variables, null, null), JsonNode.class)
+                    .path("content");
             if (!entries.isArray()) {
                 throw unexpectedAnswer();
             }
@@ -292,8 +293,11 @@ public class FineractClient {
                     return true;
                 }
             }
-        } while (entries.size() == PAGE_SIZE);
-        return false;
+            if (entries.size() < PAGE_SIZE) {
+                return false;
+            }
+        }
+        throw new CannotRetryException("The account has too many entries to look for this payment. The README says what to do.");
     }
 
     private Optional<JsonNode> find(String tenant, String host, String path, Map<String, ?> variables) {
