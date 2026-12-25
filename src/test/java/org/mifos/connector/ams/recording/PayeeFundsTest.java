@@ -68,7 +68,8 @@ class PayeeFundsTest extends FineractRecording {
 
     private static void answerWithDeposits(String deposits) {
         answer("acc-1");
-        answer("GET", "/savingsaccounts/external-id/acc-1", 200, "{\"id\":11,\"transactions\":[" + deposits + "]}");
+        answer("GET", "/savingsaccounts/external-id/acc-1", 200, "{\"id\":11}");
+        answer("GET", "/savingsaccounts/11/transactions/search", 200, "{\"content\":[" + deposits + "]}");
     }
 
     /** The payer got the money back. */

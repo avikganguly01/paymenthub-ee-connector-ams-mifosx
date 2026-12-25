@@ -104,7 +104,7 @@ Some errors need patience, not the table:
 - **"This waits for approval in Fineract":** nothing has moved yet. Approve it there and restart. But if the `expiration` of a credit has passed, the payer can get the money back: reject it there and restart, and the step refuses the transfer.
 - **HTTP 425:** Fineract is still working on the first request. Restart later. If it never stops, find the request in Fineract's audit list. If it still waits for approval, see the point above. If a credit was rejected, never pay it by hand, but end the step as failed. In all other cases use the table.
 
-If a restart doesn't help, use this table. "Fineract says no again" means HTTP 400, 403, 409 or 500 after the restart, or a 425 that never stops.
+If a restart doesn't help, use this table. "Fineract says no again" means HTTP 400, 403 or 500 after the restart, a 409 after several restarts, or a 425 that never stops.
 
 | Step | What to do |
 |---|---|

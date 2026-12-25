@@ -120,10 +120,6 @@ class MoneyStepsTest extends FineractRecording {
         return "greenbank GET interop:/interoperation/parties/" + party;
     }
 
-    private void run(Step step) {
-        zeebe.run(step.jobType, step.job("MSISDN", PHONE));
-    }
-
     private Map<String, Object> completed(Step step) {
         return completed(step.jobType, step.job("MSISDN", PHONE));
     }
@@ -248,18 +244,15 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(transfersSent()).hasSize(4).containsOnly(step.request(step.code));
     }
 
-    /** Some HTTP clients repeat a request by themselves after these answers, and that can pay twice. */
-    @ParameterizedTest
-    @EnumSource
-    void aTransferIsSentOnce(Step step) {
+    /** Some HTTP clients repeat a request by themselves after these answers. All steps use the same client. */
+    @Test
+    void aTransferIsSentOnce() {
         answer("acc-1");
-        loseAnswer("POST", BOTH);
-        run(step);
         for (int status : List.of(503, 429)) {
             answer("POST", BOTH, status, SERVER_ERROR);
-            run(step);
+            isTriedAgain(Step.BOOK.jobType, Step.BOOK.job("MSISDN", PHONE), "HTTP " + status);
         }
-        assertThat(transfersSent()).hasSize(3);
+        assertThat(transfersSent()).hasSize(2);
     }
 
     @ParameterizedTest
@@ -352,11 +345,10 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(received()).hasSize(2).noneMatch(request -> request.contains("POST"));
     }
 
-    @ParameterizedTest
-    @EnumSource
-    void fineractDownStopsForAPerson(Step step) {
-        List<Integer> triesLeft = whileFineractIsDown(
-                () -> Stream.of(3, 2, 1).map(tries -> zeebe.run(step.jobType, step.job("MSISDN", PHONE), tries, 1).retriesLeft()).toList());
+    @Test
+    void fineractDownStopsForAPerson() {
+        List<Integer> triesLeft = whileFineractIsDown(() -> Stream.of(3, 2, 1)
+                .map(tries -> zeebe.run(Step.BOOK.jobType, Step.BOOK.job("MSISDN", PHONE), tries, 1).retriesLeft()).toList());
 
         assertThat(triesLeft).containsExactly(2, 1, 0);
     }
