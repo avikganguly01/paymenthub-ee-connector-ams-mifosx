@@ -19,8 +19,7 @@ import org.springframework.web.client.RestClient;
 /**
  * The on-us transfer (PHEE-486). It has its own {@link FineractClient}, for three reasons: it has time limits of its
  * own, it checks certificates against Java's list, and all its calls go to {@code ams.local.account.host}, also with
- * {@code ams.local.enabled=false}. The read timeout ({@code ams.local.onus.read-timeout}, 60s by default) stays well
- * under the default 5-minute job timeout, so a stalled Fineract can't hold a worker thread past it.
+ * {@code ams.local.enabled=false}.
  */
 @Configuration
 public class OnUsTransferConfig {

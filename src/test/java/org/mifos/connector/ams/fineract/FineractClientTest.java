@@ -3,6 +3,7 @@ package org.mifos.connector.ams.fineract;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
@@ -31,7 +32,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.AmsConnectorApplication;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
 import org.mifos.connector.ams.properties.MockServiceProperties;
@@ -147,7 +147,7 @@ class FineractClientTest {
 
     @Test
     void everyCallSendsWhatWasRecorded() {
-        answer(200, "{\"accountId\":\"acc-1\",\"clientId\":7,\"id\":11}");
+        answer(200, "{\"accountId\":\"acc-1\",\"clientId\":7,\"id\":11,\"content\":[]}");
 
         client.accountId(BANK, "MSISDN", PHONE);
         client.accountId(BANK, "ALIAS", "my alias");
@@ -170,7 +170,8 @@ class FineractClientTest {
                         + "\"amount\":{\"amount\":100.10,\"currency\":\"USD\"},\"transactionRole\":\"PAYER\"}",
                 "POST /loan/loans/000000012/repay {\"transactionAmount\":\"100.10\"}",
                 "POST /account/api/accounttransfers {\"fromClientId\":7}", "GET /account/savingsaccounts/external-id/acc-1",
-                "GET /account/savingsaccounts/external-id/acc-1?associations=transactions",
+                "GET /account/savingsaccounts/external-id/acc-1",
+                "GET /account/savingsaccounts/11/transactions/search?types=1&offset=0&limit=500",
                 "POST /interop/quotes {\"transactionCode\":\"tx-1\",\"quoteCode\":\"quote-1\",\"accountId\":\"acc-1\","
                         + "\"amount\":{\"amount\":100.10,\"currency\":\"USD\"},\"amountType\":\"SEND\",\"transactionRole\":\"PAYER\"}",
                 "GET /interop/accounts/acc-1", "GET /account/accounts/acc-1/transactions", "GET /customer/clients/7",
@@ -237,11 +238,30 @@ class FineractClientTest {
             """)
     void aPaymentIsFoundByItsCode(int type, String transferCode, boolean reversed, boolean deposit, boolean withdrawal) {
         answer(200, """
-                {"id":11,"transactions":[{"transactionType":{"id":1}},{"transactionType":{"id":%d},"reversed":%s,
+                {"id":11,"content":[{"transactionType":{"id":1}},{"transactionType":{"id":%d},"reversed":%s,
                 "paymentDetailData":{"receiptNumber":"%s"}}]}""".formatted(type, reversed, transferCode));
 
         assertThat(client.hasDeposit(BANK, "acc-1", "code-1")).isEqualTo(deposit);
         assertThat(client.hasWithdrawal(BANK, "acc-1", "code-1")).isEqualTo(withdrawal);
+    }
+
+    @Test
+    void anOlderPaymentIsFoundOnTheNextPage() {
+        answer(200, "{\"id\":11,\"content\":[" + "{},".repeat(499) + "{}]}");
+        FINERACT.stubFor(any(anyUrl()).withQueryParam("offset", equalTo("1")).willReturn(aResponse()
+                .withBody("{\"content\":[{\"transactionType\":{\"id\":1},\"paymentDetailData\":{\"receiptNumber\":\"code-1\"}}]}")));
+
+        assertThat(client.hasDeposit(BANK, "acc-1", "code-1")).isTrue();
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "200, {}", "200, '{\"content\":{}}'",
+            "404, '{\"userMessageGlobalisationCode\":\"error.msg.saving.account.id.invalid\"}'" })
+    void anUnclearSearchIsNotNoPayment(int status, String body, CapturedOutput log) {
+        answer(200, "{\"id\":11}");
+        FINERACT.stubFor(any(anyUrl()).withQueryParam("offset", equalTo("0")).willReturn(aResponse().withStatus(status).withBody(body)));
+
+        triedAgain(() -> client.hasDeposit(BANK, PHONE, "code-1"), log);
     }
 
     @Test
@@ -292,11 +312,11 @@ class FineractClientTest {
     @Test
     void aStoredConflictIsLeftBehindOnlyIfItStays() {
         answer(200, "{}");
-        answerStored("tx-1(#2)?", 409, CONFLICT, true);
+        answerStored("tx-1(#[2-4])?", 409, CONFLICT, true);
 
         client.repayLoan(BANK, "000000012", "{}", "tx-1");
 
-        assertThat(keys()).containsExactly("tx-1", "tx-1", "tx-1#2", "tx-1#3");
+        assertThat(keys()).containsExactly("tx-1", "tx-1", "tx-1#2", "tx-1#3", "tx-1#4", "tx-1#5");
         assertThat(pauses).containsExactly(5000L);
     }
 
@@ -312,13 +332,13 @@ class FineractClientTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = { false, true })
-    void theLastKeyEndsTheTry(boolean stored, CapturedOutput log) {
+    @CsvSource({ "false, #4", "true, #20" })
+    void theLastKeyEndsTheTry(boolean stored, String last, CapturedOutput log) {
         answerStored(".*", 409, CONFLICT, stored);
 
         triedAgain(() -> client.transfer(BANK, PREPARE, transfer("code-1", PAYER)), log);
 
-        assertThat(keys()).endsWith("code-1-PAYER#19", "code-1-PAYER#20");
+        assertThat(keys()).last().isEqualTo("code-1-PAYER" + last);
     }
 
     @Test

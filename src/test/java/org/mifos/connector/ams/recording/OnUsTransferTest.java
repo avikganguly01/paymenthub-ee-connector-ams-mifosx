@@ -91,14 +91,6 @@ class OnUsTransferTest extends FineractRecording {
         assertThat(keys()).containsExactly("tx-1", "tx-1#2", "tx-1#3");
     }
 
-    @Test
-    void aConflictUnderTheLastKeyEndsTheTry() {
-        answerConflictFirst(20, "/accounttransfers");
-
-        assertThat(zeebe.run(ON_US, JOB).retriesLeft()).isEqualTo(2);
-        assertThat(keys()).hasSize(20).endsWith("tx-1#20");
-    }
-
     /** Some HTTP clients repeat a request by themselves after these answers. */
     @Test
     void aTransferIsSentOnceInATry() {

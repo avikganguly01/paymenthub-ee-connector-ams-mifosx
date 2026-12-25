@@ -57,6 +57,7 @@ public class FineractClient {
 
     private static final int DEPOSIT = 1;
     private static final int WITHDRAWAL = 2;
+    private static final int PAGE_SIZE = 500;
 
     private static final Logger logger = LoggerFactory.getLogger(FineractClient.class);
 
@@ -132,7 +133,12 @@ public class FineractClient {
 
     /** A savings account by the ID that {@link #accountId} returns; empty = Fineract has no such account. */
     public Optional<JsonNode> savingsAccount(String tenant, String accountId) {
-        return savingsAccount(tenant, accountId, "");
+        Optional<JsonNode> account = find(tenant, ams.account().host(), ams.account().savingsaccountsPath() + "/external-id/{accountId}",
+                Map.of("accountId", accountId));
+        if (account.isPresent() && !account.get().path("id").isIntegralNumber()) {
+            throw unexpectedAnswer();
+        }
+        return account;
     }
 
     /** Whether money was taken from the account under this code. An entry that was reversed doesn't count. */
@@ -214,6 +220,7 @@ public class FineractClient {
     private String pay(String tenant, String host, String path, Map<String, ?> variables, String body, String id, boolean recognised,
             long conflictPauseMs) {
         int attempt = 1;
+        int newConflicts = 0;
         boolean waited = false;
         while (true) {
             try {
@@ -235,7 +242,8 @@ public class FineractClient {
                     pause(STORED_ANSWER_PAUSE_MS);
                     continue;
                 }
-                if (!nextKey || attempt == MAX_KEYS) {
+                // a try has to end before its job does, so after three repeats Zeebe makes the next one
+                if (!nextKey || attempt == MAX_KEYS || (!stored && ++newConflicts > 3)) {
                     throw refusalOrFault(answer);
                 }
                 if (!stored) {
@@ -266,24 +274,26 @@ public class FineractClient {
     }
 
     private boolean hasEntry(String tenant, String accountId, String transferCode, int type) {
-        JsonNode account = savingsAccount(tenant, accountId, "?associations=transactions")
-                .orElseThrow(() -> new TryAgainException("Fineract doesn't find the account of this payment"));
-        for (JsonNode entry : account.path("transactions")) {
-            if (entry.path("transactionType").path("id").asInt() == type && !entry.path("reversed").asBoolean()
-                    && transferCode.equals(entry.path("paymentDetailData").path("receiptNumber").asText())) {
-                return true;
+        long id = savingsAccount(tenant, accountId)
+                .orElseThrow(() -> new TryAgainException("Fineract doesn't find the account of this payment")).get("id").asLong();
+        String path = ams.account().savingsaccountsPath() + "/{id}/transactions/search?types={type}&offset={page}&limit=" + PAGE_SIZE;
+        JsonNode entries;
+        int page = 0;
+        do {
+            // offset is the number of the page, not of the row: Fineract calls PageRequest.of(offset, limit)
+            Map<String, ?> variables = Map.of("id", id, "type", type, "page", page++);
+            entries = read(send(tenant, HttpMethod.GET, ams.account().host(), path, variables, null, null), JsonNode.class).path("content");
+            if (!entries.isArray()) {
+                throw unexpectedAnswer();
             }
-        }
+            for (JsonNode entry : entries) {
+                if (entry.path("transactionType").path("id").asInt() == type && !entry.path("reversed").asBoolean()
+                        && transferCode.equals(entry.path("paymentDetailData").path("receiptNumber").asText())) {
+                    return true;
+                }
+            }
+        } while (entries.size() == PAGE_SIZE);
         return false;
-    }
-
-    private Optional<JsonNode> savingsAccount(String tenant, String accountId, String query) {
-        Optional<JsonNode> account = find(tenant, ams.account().host(),
-                ams.account().savingsaccountsPath() + "/external-id/{accountId}" + query, Map.of("accountId", accountId));
-        if (account.isPresent() && !account.get().path("id").isIntegralNumber()) {
-            throw unexpectedAnswer();
-        }
-        return account;
     }
 
     private Optional<JsonNode> find(String tenant, String host, String path, Map<String, ?> variables) {

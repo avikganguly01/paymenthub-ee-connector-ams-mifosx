@@ -9,7 +9,7 @@ The connector that lets Payment Hub EE talk to the Mifos/Fineract core banking s
 - Looks up and validates accounts and clients in Fineract (by account, party id, or mobile number).
 - Registers and removes interoperable party identifiers so a Fineract account can be reached from the payment switch.
 - Gets a local quote from the core for an incoming transfer.
-- Moves money against the core: deposits into savings accounts and repayments on loans.
+- Moves money in the core: holds, bookings, releases, credits, on-us transfers and loan repayments.
 - Reads account details and transaction history from the core.
 - Supports more than one tenant (financial institution) in the same running service.
 
@@ -89,7 +89,9 @@ The transfer code of a credit is the `transferId` in `switchTransferRequest`. Wi
 
 Fineract stores failures under their key too. After a conflict with another posting, the connector goes on with `<key>#2` and so on, up to `<key>#20`. For a hold, booking, release or credit it does the same after any other stored failure, so a workflow that runs a refused step again makes a new attempt. Only "already held" and "already booked" stay the answer. Before `FineractClient` leaves a stored failure behind in this way, it waits 5 seconds and asks for it once more, because Fineract may still be running the request again. It does so once per call.
 
-Each conflict and each failure that Fineract has stored uses up a key. Once `#20` has failed too, its answer stays and a restart no longer helps. Then use the table below.
+Each conflict and each failure that Fineract has stored uses up a key. One try makes at most three more attempts after new conflicts, then Zeebe tries again. Once `#20` has failed too, its answer stays and a restart no longer helps. Then use the table below.
+
+After the connector was killed, its payments go on by themselves after about 5 minutes. Nothing has to be done.
 
 ### When a step has stopped
 

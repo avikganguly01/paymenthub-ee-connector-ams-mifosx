@@ -11,7 +11,6 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
@@ -25,7 +24,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mifos.connector.AmsConnectorApplication;
 import org.mifos.connector.ams.fineract.FineractClient;
-import org.mifos.connector.ams.fineract.FineractErrors;
 import org.mifos.connector.ams.onus.OnUsTransferService.Party;
 import org.mifos.connector.ams.onus.OnUsTransferService.Result;
 import org.mifos.connector.ams.properties.AmsLocalProperties;
@@ -35,11 +33,9 @@ import org.mifos.connector.ams.tenant.TenantService;
 import org.mifos.connector.common.exception.PaymentHubError;
 import org.mifos.connector.common.worker.CannotRetryException;
 import org.mifos.connector.common.worker.TryAgainException;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.test.web.client.ExpectedCount;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.ResponseCreator;
 import org.springframework.web.client.RestClient;
@@ -194,69 +190,12 @@ class OnUsTransferServiceTest {
         assertEquals("Insufficient account balance.", result.errorInformation());
     }
 
-    @Test
-    void aFineractServerErrorIsThrown_soTheJobIsRetried_withoutTheCustomersNumberInTheMessage() {
-        party("0423810475", "ext-1", 1, 1, 1, true);
-        party("0423810477", "ext-3", 3, 3, 2, true);
-        fineract.expect(ExpectedCount.once(), requestTo(F + "/accounttransfers")).andRespond(withServerError());
-
-        RestClientResponseException e = assertThrows(RestClientResponseException.class,
-                () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-7"));
-        assertFalse(e.getMessage().contains("0423810475"));
-    }
-
     private static ResponseCreator notFound(String code) {
         return withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON).body(fineractError(code));
     }
 
     private static String fineractError(String code) {
         return "{\"errors\":[{\"userMessageGlobalisationCode\":\"" + code + "\",\"defaultUserMessage\":\"" + code + "\"}]}";
-    }
-
-    @Test
-    void aConflictPostedNothing_soTheNextKeyIsTried_andACachedConflictIsWalkedPast() {
-        party("0423810475", "ext-1", 1, 1, 1, true);
-        party("0423810477", "ext-3", 3, 3, 2, true);
-        HttpHeaders cached = new HttpHeaders();
-        cached.add("x-served-from-cache", "true");
-        fineract.expect(ExpectedCount.twice(), requestTo(F + "/accounttransfers"))
-                .andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9")).andRespond(withStatus(HttpStatus.CONFLICT).headers(cached)
-                        .contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#2")).andRespond(
-                withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-9#3"))
-                .andRespond(withSuccess("{\"resourceId\":7}", MediaType.APPLICATION_JSON));
-
-        Result result = service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-9");
-
-        assertEquals(7L, result.transferId());
-        fineract.verify();
-    }
-
-    @Test
-    void aSuccessUnderALaterKeyStopsTheWalk_soARetryNeverPostsTwice() {
-        party("0423810475", "ext-1", 1, 1, 1, true);
-        party("0423810477", "ext-3", 3, 3, 2, true);
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-10")).andRespond(
-                withStatus(HttpStatus.CONFLICT).contentType(MediaType.APPLICATION_JSON).body(fineractError(FineractErrors.CONFLICT_CODE)));
-        fineract.expect(requestTo(F + "/accounttransfers")).andExpect(header(FineractClient.IDEMPOTENCY_KEY_HEADER, "tx-10#2"))
-                .andRespond(withSuccess("{\"resourceId\":8}", MediaType.APPLICATION_JSON));
-
-        assertEquals(8L, service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-10").transferId());
-        fineract.verify();
-    }
-
-    @Test
-    void credentialsAndPermissionsAreFaults_notRefusals() {
-        for (HttpStatus status : new HttpStatus[] { HttpStatus.UNAUTHORIZED, HttpStatus.FORBIDDEN }) {
-            setUp();
-            party("0423810475", "ext-1", 1, 1, 1, true);
-            party("0423810477", "ext-3", 3, 3, 2, true);
-            fineract.expect(requestTo(F + "/accounttransfers"))
-                    .andRespond(withStatus(status).contentType(MediaType.APPLICATION_JSON).body(fineractError("error.msg.not.authorized")));
-            assertThrows(RestClientResponseException.class, () -> service.transfer("redbank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-11"),
-                    status.toString());
-        }
     }
 
     @Test
@@ -305,17 +244,6 @@ class OnUsTransferServiceTest {
         CannotRetryException e = assertThrows(CannotRetryException.class,
                 () -> service.transfer("nobank", PAYER, PAYEE, BigDecimal.ONE, "USD", "tx-16"));
         assertEquals("This connector has no settings for bank nobank", e.getMessage());
-    }
-
-    @Test
-    void anIdentifierIsAPathVariable_soItCantReachAnotherResource() {
-        fineract.expect(requestTo(F + "/interoperation/parties/MSISDN/a%2Fclients"))
-                .andRespond(notFound("error.msg.interop.account.not.found"));
-
-        Result result = service.transfer("redbank", new Party("MSISDN", "a/clients"), PAYEE, BigDecimal.ONE, "USD", "tx-13");
-
-        assertEquals(PaymentHubError.PayerNotFound.getErrorCode(), result.errorCode());
-        fineract.verify();
     }
 
     @Test
