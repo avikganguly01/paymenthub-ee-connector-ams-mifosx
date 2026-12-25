@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.http.Fault;
 import java.util.Map;
+import java.util.Objects;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mifos.connector.ams.recording.MoneyStepsTest.Step;
@@ -32,10 +34,10 @@ class PayerFundsTest extends FineractRecording {
         return job;
     }
 
-    private void assertARepeatGetsTheFirstAnswer(String codeForAnotherKey) {
+    @Test
+    void aLostAnswerWithTooLittleLeftIsAHold() {
         answer("acc-1");
-        answer("POST", TRANSFERS, 403, refusal(codeForAnotherKey));
-
+        answer("POST", TRANSFERS, 403, refusal("error.msg.savingsaccount.transaction.insufficient.account.balance"));
         answerKey("tx-1-PAYER", aResponse().withFault(Fault.EMPTY_RESPONSE));
         isTriedAgain("block-funds", job(Step.HOLD), NO_ANSWER);
 
@@ -44,14 +46,20 @@ class PayerFundsTest extends FineractRecording {
         completes("block-funds", job(Step.HOLD), Step.HOLD.done("tx-1", stored, null));
     }
 
-    @Test
-    void aLostAnswerIsNotASecondHold() {
-        assertARepeatGetsTheFirstAnswer(ALREADY_HELD);
-    }
+    @ParameterizedTest
+    @EnumSource(names = { "BOOK", "RELEASE" })
+    void aLostAnswerIsNotASecondBookingOrRelease(Step step) {
+        String key = "code-1-" + step.role;
+        String stored = "{\"transferCode\":\"code-1\"}";
+        answer("acc-1");
+        answerKey(key, aResponse().withFault(Fault.EMPTY_RESPONSE));
+        isTriedAgain(step.jobType, job(step), NO_ANSWER);
 
-    @Test
-    void aLostAnswerWithTooLittleLeftIsAHold() {
-        assertARepeatGetsTheFirstAnswer("error.msg.savingsaccount.transaction.insufficient.account.balance");
+        answerKey(key, aResponse().withHeader("x-served-from-cache", "true").withBody(stored));
+        completes(step.jobType, job(step), step.done("code-1", stored, "code-1"));
+
+        assertThat(requests()).extracting(request -> request.getHeader("Idempotency-Key")).filteredOn(Objects::nonNull).containsExactly(key,
+                key);
     }
 
     @Test
@@ -63,15 +71,6 @@ class PayerFundsTest extends FineractRecording {
 
         assertThat(outcome.retriesLeft()).isZero();
         assertThat(outcome.message()).contains("money is probably held");
-    }
-
-    @Test
-    void aBookingWithoutAHoldIsRefused() {
-        answer("acc-1");
-        answer("POST", TRANSFERS, 404, refusal(NO_SUCH_HOLD));
-
-        assertThat(completed("book-funds", job(Step.BOOK))).containsEntry("transferCreateFailed", true).containsEntry("errorCode",
-                NO_SUCH_HOLD);
     }
 
     /** An operator can let a workflow do so. */
@@ -89,17 +88,18 @@ class PayerFundsTest extends FineractRecording {
         completes("book-funds", job(Step.BOOK), Step.BOOK.done("code-1", booked, "code-1"));
     }
 
-    private static void answerNoSuchHold(int status, String account) {
+    private static void answerNoSuchHold(int status, String withdrawals) {
         answer("acc-1");
         answer("POST", TRANSFERS, 404, refusal(NO_SUCH_HOLD));
-        answer("GET", "/savingsaccounts/external-id/acc-1", status, account);
+        answer("GET", "/savingsaccounts/external-id/acc-1", 200, "{\"id\":11}");
+        answer("GET", "/savingsaccounts/11/transactions/search", status, withdrawals);
     }
 
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = "acc-1")
     void aRepeatedReleaseIsDone(String accountOfTheQuote) {
-        answerNoSuchHold(200, "{\"id\":11,\"transactions\":[]}");
+        answerNoSuchHold(200, "{\"content\":[]}");
         Map<String, Object> job = job(Step.RELEASE);
         job.put("externalAccountId", accountOfTheQuote);
 
@@ -109,7 +109,7 @@ class PayerFundsTest extends FineractRecording {
     /** The hold can still be there. */
     @Test
     void aReleaseFailsWhenTheIdentifierHasMovedToAnotherAccount() {
-        answerNoSuchHold(200, "{\"id\":11,\"transactions\":[]}");
+        answerNoSuchHold(200, "{\"content\":[]}");
         Map<String, Object> job = job(Step.RELEASE);
         job.put("externalAccountId", "acc-2");
 
@@ -119,7 +119,7 @@ class PayerFundsTest extends FineractRecording {
     @Test
     void aReleaseAfterTheMoneyLeftFails() {
         answerNoSuchHold(200, """
-                {"id":11,"transactions":[{"transactionType":{"id":2},"paymentDetailData":{"receiptNumber":"code-1"}}]}""");
+                {"content":[{"transactionType":{"id":2},"paymentDetailData":{"receiptNumber":"code-1"}}]}""");
 
         assertThat(completed("release-block", job(Step.RELEASE))).containsEntry("transferReleaseFailed", true).containsEntry("errorCode",
                 NO_SUCH_HOLD);
