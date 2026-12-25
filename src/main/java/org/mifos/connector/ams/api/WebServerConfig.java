@@ -16,7 +16,7 @@ class WebServerConfig implements WebMvcConfigurer, WebServerFactoryCustomizer<To
 
     private final int secondPort;
 
-    WebServerConfig(@Value("${camel.server-port}") int secondPort) {
+    WebServerConfig(@Value("${camel.server-port:5000}") int secondPort) {
         this.secondPort = secondPort;
     }
 
