@@ -345,10 +345,11 @@ class MoneyStepsTest extends FineractRecording {
         assertThat(received()).hasSize(2).noneMatch(request -> request.contains("POST"));
     }
 
-    @Test
-    void fineractDownStopsForAPerson() {
-        List<Integer> triesLeft = whileFineractIsDown(() -> Stream.of(3, 2, 1)
-                .map(tries -> zeebe.run(Step.BOOK.jobType, Step.BOOK.job("MSISDN", PHONE), tries, 1).retriesLeft()).toList());
+    @ParameterizedTest
+    @EnumSource
+    void fineractDownStopsForAPerson(Step step) {
+        List<Integer> triesLeft = whileFineractIsDown(
+                () -> Stream.of(3, 2, 1).map(tries -> zeebe.run(step.jobType, step.job("MSISDN", PHONE), tries, 1).retriesLeft()).toList());
 
         assertThat(triesLeft).containsExactly(2, 1, 0);
     }

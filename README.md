@@ -91,7 +91,7 @@ Fineract stores failures under their key too. After a conflict with another post
 
 Each conflict and each failure that Fineract has stored uses up a key. One try makes at most three more attempts after new conflicts, then Zeebe tries again. Once `#20` has failed too, its answer stays and a restart no longer helps. Then use the table below.
 
-After the connector was killed, its payments go on by themselves after about 5 minutes. Nothing has to be done.
+After the connector was killed and runs again, its open steps start again by themselves after about 5 minutes. Then look for steps that have stopped, because a transfer from the switch can have expired in the meantime.
 
 ### When a step has stopped
 
@@ -114,6 +114,7 @@ If a restart doesn't help, use this table. "Fineract says no again" means HTTP 4
 | `release-block` | Release the hold and restart. |
 | `payee-commit-transfer`, `payee-deposit-transfer` | **If the `expiration` in `switchTransferRequest` has passed:** pay nothing by hand, only restart. The step then refuses the transfer or stops with the message in the next row.<br>**If not:** does the payee's account have a deposit under the transfer code?<br>**Yes:** end the step as done.<br>**No:** deposit the `amount` by hand (`payee-deposit-transfer`: the one in `channelRequest`) and restart. |
 | the same, with "The transfer has expired, but the payee has the money" | Look up the transfer in the switch itself. Some versions answer every query with `COMMITTED`.<br>**The payer got the money back:** undo the deposit in Fineract and restart. The step then refuses the transfer.<br>**The payer has paid, or the switch still holds the transfer:** end the step as done. The workflow then tells the switch. If the switch refuses that and the payer gets the money back, undo the deposit. |
+| `release-block` or a credit, with "The account has too many entries" (50,000 deposits or withdrawals) | Look for the transfer code in the account in Fineract.<br>**Release, there is a withdrawal:** end the step with `transferReleaseFailed` set to `true`. **There is none:** end it as done.<br>**Credit, there is a deposit:** go on as in the row above. **There is none:** end the step as failed. |
 | `payee-loan-transfer`, with "The loan is closed or unknown", or if Fineract says no again | Does the loan (`accountNumber`) have a repayment of this amount on the `requestedDate`? Check that it doesn't belong to another payment.<br>**Yes:** end the step as done.<br>**No:** end the step as failed. The sender has to pay again. |
 
 - **Transfer code:** for a credit see above. For a hold, booking or release it is `transferCode`, or `transactionId` if that isn't set. In Fineract it is the receipt number of the entry. If our entries don't show it (see "What Fineract needs"), look for the amount and the date.
