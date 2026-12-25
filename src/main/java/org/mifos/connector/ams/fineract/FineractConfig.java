@@ -27,9 +27,9 @@ class FineractConfig {
     @Bean
     RestClient fineractHttp(AmsLocalProperties ams) throws GeneralSecurityException, IOException {
         if (!ams.serverCertCheck()) {
-            // here and not in client(), so that it is said once
-            LoggerFactory.getLogger(FineractConfig.class).warn(
-                    "Certificates and host names of Fineract are not checked. Set ams.local.server-cert-check to true to check them.");
+            LoggerFactory.getLogger(FineractConfig.class)
+                    .warn("Certificates and host names of Fineract are not checked (except for on-us transfers). "
+                            + "Set ams.local.server-cert-check to true to check them.");
         }
         return client(ams);
     }

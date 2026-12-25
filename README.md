@@ -138,7 +138,7 @@ A registration that fails can leave the identifier removed from its old account.
 
 ## Outgoing calls
 
-**If you set `ams.local.server-cert-check` to `true`:** the host name is now checked too. Before, only the certificate was. If Fineract's certificate is made out to another name than the one in the address you use for Fineract, calls now fail. Use a certificate whose subject alternative name fits the address, or an address that fits the certificate. Until then the request isn't sent, and it counts as "no answer". A step that moves money is tried three times and then stops for a person. A quote, lookup or registration is tried three times and then fails. An account path answers as described in "Ports and paths".
+**If you set `ams.local.server-cert-check` to `true`:** the host name is now checked too. Before, only the certificate was. If Fineract's certificate is made out to another name than the one in the address you use for Fineract, calls now fail. Use a certificate whose subject alternative name fits the address, or an address that fits the certificate. Until then the request isn't sent. Each call counts as "no answer" (see "How a step fails", "Quotes, lookups and registrations" and "Ports and paths"), and a batch authorization is accepted and then answered N. You know this case by the text of a stopped or failed step: `No answer: SSLPeerUnverifiedException`.
 
 With `false`, the default, neither is checked, and the connector says so in a warning when it starts. With `true`, a certificate must come from Java's list or from the key store in `ams.local.keystore-path`. The on-us transfer always checks both, against Java's list only.
 
