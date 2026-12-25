@@ -400,7 +400,6 @@ class MoneyStepsTest extends FineractRecording {
         FINERACT.resetAll();
         answer("acc-1");
         answer("POST", BOTH, 403, refusal);
-        answer("GET", "/savingsaccounts/external-id/.*", 200, "{\"transactions\":[]}");
         Map<String, Object> added = new HashMap<>(refused(refusal, errorCode, errorInformation));
         added.put("transferCreateFailed", true);
         added.put(step.failureFlag, true);
